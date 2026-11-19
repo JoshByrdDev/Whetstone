@@ -103,19 +103,105 @@ public class ClaudeAccountSwitcher
                     Record(account.Name, limits, DateTimeOffset.UtcNow);
             }
 
-            if (!settings.Enabled) return;
+            if (!settings.Enabled)
+            {
+                // Turned off while holding: the thresholds that held no longer speak for anything.
+                if (HoldClaude(_paths.RunDir, null, now) == HoldChange.Lifted)
+                    _log.LogInformation("Smart switch is off; its hold on Claude runs is lifted");
+                return;
+            }
 
             Dictionary<string, AccountReading> readings;
             lock (_gate) readings = new(Load(), StringComparer.OrdinalIgnoreCase);
             var decision = ClaudeSmartSwitch.Decide(settings, accounts, ClaudeAccounts.HasLogin, readings, active.Name, now);
             if (decision.SwitchTo is not null)
+            {
                 await SwitchAsync(decision.SwitchTo, manual: false, decision.Reason, ct);
+                return;
+            }
+
+            var until = ClaudeSmartSwitch.ClosedUntil(settings, accounts, ClaudeAccounts.HasLogin, readings, active.Name, now);
+            switch (HoldClaude(_paths.RunDir, until, now))
+            {
+                case HoldChange.Held:
+                    _log.LogInformation("Every Claude account on the smart switch's list is past its thresholds; holding Claude runs until {Until}", until);
+                    break;
+                case HoldChange.Lifted:
+                    _log.LogInformation("A Claude account on the smart switch's list has room again; Claude runs may start");
+                    break;
+            }
         }
         finally
         {
             Save();
             _tick.Release();
         }
+    }
+
+    /// <summary>What <see cref="HoldClaude"/> did to Claude's pause.</summary>
+    public enum HoldChange { None, Held, Lifted }
+
+    /// <summary>What marks a pause as this switch's hold rather than a limit a run hit.</summary>
+    public const string HoldSource = "smartSwitch";
+
+    /// <summary>
+    /// Holds this machine's Claude runs while every account on the list is past its thresholds
+    /// (<see cref="ClaudeSmartSwitch.ClosedUntil"/>), and lifts the hold once one has room.
+    ///
+    /// <para>
+    /// The hold is Claude's usage-limit pause, <c>run/usage-limit-claude.json</c> - the file a refused
+    /// run writes - so the heartbeat needs nothing new: it claims only the phases on other providers,
+    /// starts no steward on Claude, and with every provider held sleeps until the time, waking early
+    /// when the file goes. It is marked <see cref="HoldSource"/>, which is what lets it be lifted
+    /// without lifting a limit a run actually hit, and keeps <see cref="ReadPause"/> from taking it
+    /// for one. A run's own pause still in force is left as it is: it already holds, for a real reason.
+    /// </para>
+    /// </summary>
+    public static HoldChange HoldClaude(string runDir, DateTimeOffset? until, DateTimeOffset now)
+    {
+        var path = Path.Combine(runDir, "usage-limit-claude.json");
+        var (exists, ours, held) = ReadHold(path);
+
+        if (until is null)
+        {
+            if (!exists || !ours) return HoldChange.None;
+            try { File.Delete(path); return HoldChange.Lifted; }
+            catch (IOException) { return HoldChange.None; }   // the heartbeat is reading it; next pass
+        }
+
+        if (exists && !ours && held is { } runs && runs > now) return HoldChange.None;
+        if (exists && ours && held == until) return HoldChange.None;
+
+        var pause = new JsonObject
+        {
+            ["provider"] = "claude",
+            ["resetsAt"] = until.Value.ToLocalTime().ToString("o"),
+            ["text"] = "Every Claude account on the smart switch's list is past its thresholds",
+            ["source"] = HoldSource,
+            ["at"] = now.ToLocalTime().ToString("o"),
+        };
+        try
+        {
+            Directory.CreateDirectory(runDir);
+            var temp = path + ".switch.tmp";
+            File.WriteAllText(temp, pause.ToJsonString());
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (IOException) { return HoldChange.None; }
+        return exists && ours ? HoldChange.None : HoldChange.Held;
+    }
+
+    private static (bool Exists, bool Ours, DateTimeOffset? Until) ReadHold(string path)
+    {
+        if (!File.Exists(path)) return (false, false, null);
+        try
+        {
+            var node = JsonNode.Parse(File.ReadAllText(path));
+            var ours = node?["source"] is JsonValue s && s.TryGetValue<string>(out var src) && src == HoldSource;
+            DateTimeOffset? until = DateTimeOffset.TryParse(node?["resetsAt"]?.GetValue<string>(), out var u) ? u : null;
+            return (true, ours, until);
+        }
+        catch { return (true, false, null); }   // half-written by a worker: theirs
     }
 
     /// <summary>
@@ -243,6 +329,8 @@ public class ClaudeAccountSwitcher
         try
         {
             var node = JsonNode.Parse(File.ReadAllText(path));
+            // The switch's own hold says nothing about any account that its readings do not already.
+            if (node?["source"] is JsonValue src && src.TryGetValue<string>(out var s0) && s0 == HoldSource) return;
             if (!DateTimeOffset.TryParse(node?["resetsAt"]?.GetValue<string>(), out until)) return;
             // Written before pauses named their login: the account in force is the best guess.
             var dir = node?["configDir"] is JsonValue d && d.TryGetValue<string>(out var s) ? s : null;

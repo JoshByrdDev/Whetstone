@@ -147,8 +147,8 @@ public static class ClaudeSmartSwitch
     /// The account the fleet should be on. Accounts the list names that do not exist, or have never
     /// been signed in to, are passed over. An account with no reading at all is taken at its word:
     /// a run that hits its limit there writes a pause, which marks it full, and the next pass moves on.
-    /// When every account is at its limit the fleet stays where it is - moving would gain nothing,
-    /// and the heartbeat's own usage-limit pause is already holding the runs that would fail.
+    /// When every account is at its limit the fleet stays where it is - moving would gain nothing.
+    /// What holds this machine's runs then is <see cref="ClosedUntil"/>, not this.
     /// </summary>
     public static SmartSwitchDecision Decide(
         SmartSwitchSettings settings,
@@ -179,6 +179,69 @@ public static class ClaudeSmartSwitch
                 : $"{account.Name} is the first account on the list under its limits");
         }
         return new(null, "Every account on the list is at its limit; staying put.");
+    }
+
+    /// <summary>
+    /// How long this machine's Claude runs should be held, or null when they may start.
+    ///
+    /// <para>
+    /// The thresholds on the list are the owner's headroom: past them on every account, a run on the
+    /// one in force is spending what the owner meant to keep. Worker hosts were always held to that
+    /// (<see cref="ChooseForHost"/> gives them no account); this machine used to keep spending until a
+    /// run was actually refused at 100%. Held only while the account in force is on the list - an
+    /// account the owner put in force by hand and left off it is not one these thresholds speak for.
+    /// </para>
+    ///
+    /// <para>
+    /// The time is the earliest any account on the list comes back under its thresholds, an hour off
+    /// when a window that holds it does not say when it resets. It is a wake-up time, not a promise:
+    /// the switch looks again every pass and lifts the hold the moment any account has room.
+    /// </para>
+    /// </summary>
+    public static DateTimeOffset? ClosedUntil(
+        SmartSwitchSettings settings,
+        IReadOnlyList<ClaudeAccount> accounts,
+        Func<ClaudeAccount, bool> hasLogin,
+        IReadOnlyDictionary<string, AccountReading> readings,
+        string current,
+        DateTimeOffset now)
+    {
+        if (!settings.Enabled || settings.Chain.Count == 0) return null;
+
+        var currentOnList = false;
+        DateTimeOffset? earliest = null;
+        foreach (var rung in settings.Chain)
+        {
+            if (ClaudeAccounts.Find(accounts, rung.Account) is not { } account) continue;
+            if (!hasLogin(account)) continue;
+            readings.TryGetValue(account.Name, out var reading);
+            if (Over(rung, reading, now) is null) return null;
+            if (account.Name.Equals(current, StringComparison.OrdinalIgnoreCase)) currentOnList = true;
+            var back = ReopensAt(rung, reading, now) ?? now.AddHours(1);
+            if (earliest is null || back < earliest) earliest = back;
+        }
+        return currentOnList ? earliest : null;
+    }
+
+    /// <summary>When an account past its thresholds is under them again: the latest reset of every window that holds it, or null when one of them does not say.</summary>
+    private static DateTimeOffset? ReopensAt(SmartSwitchRung rung, AccountReading? reading, DateTimeOffset now)
+    {
+        DateTimeOffset? at = null;
+        var unknown = false;
+        void Take(DateTimeOffset? t)
+        {
+            if (t is null) unknown = true;
+            else if (at is null || t > at) at = t;
+        }
+
+        if (reading?.BlockedUntil is { } blocked && blocked > now) Take(blocked);
+        foreach (var l in reading?.Limits ?? Array.Empty<UsageLimit>())
+        {
+            if (l.ResetsAt is { } reset && reset <= now) continue;
+            var threshold = l.Group == "session" ? rung.Session : rung.Weekly;
+            if (l.Percent >= threshold) Take(l.ResetsAt);
+        }
+        return unknown ? null : at;
     }
 
     /// <summary>
