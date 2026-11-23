@@ -28,6 +28,13 @@ public sealed class IntakeService
 
     private const int MaxRawBody = 64 * 1024;
 
+    /// <summary>How close together two reports must be for a ticket to name the other.</summary>
+    public static readonly TimeSpan RelatedWithin = TimeSpan.FromMinutes(15);
+    private const int MaxRelated = 12;
+
+    /// <summary>How long evidence that beat its alarm to the queue waits for that alarm's ticket.</summary>
+    public static readonly TimeSpan EvidenceWaits = TimeSpan.FromHours(1);
+
     private readonly DashboardDbContext _db;
     private readonly TicketService _tickets;
     private readonly IIntakeSettings _settings;
@@ -118,6 +125,7 @@ public sealed class IntakeService
         var now = _now();
         var cfg = _settings.For(project);
         if (r.IsTest) { await TestAsync(project, r, log, ct); return; }
+        if (r.State == IntakeStates.Evidence) { await EvidenceAsync(project, r, log, ct); return; }
 
         var issue = await _db.IntakeIssues.FirstOrDefaultAsync(
             i => i.ProjectKey == project && i.Channel == r.Channel && i.Fingerprint == r.Fingerprint, ct);
@@ -206,6 +214,17 @@ public sealed class IntakeService
             issue.HeldIn = window;
             await _db.SaveChangesAsync(ct);
             var storm = await StormAsync(project, cfg.Limits, window, ct);
+            // Held back, an alarm would otherwise never reach the tickets it may explain.
+            if (r.Channel == IntakeChannels.CloudWatchAlarm)
+            {
+                await NoteAlarmOnOpenTicketsAsync(project, issue, storm, ct);
+                foreach (var w in await WaitingEvidenceAsync(project, r.Fingerprint, now, ct))
+                {
+                    await _tickets.AddCommentAsync(storm, IntakeTicketText.EvidenceNote(w.RawBody!), AuthorKind.System);
+                    (w.TicketId, w.RawBody, w.RawAttributes) = (storm, null, null);
+                }
+                await _db.SaveChangesAsync(ct);
+            }
             (log.Outcome, log.TicketId, log.Note) = (IntakeOutcomes.Held, storm, $"Over the limit for {IntakeTicketText.WindowName(window)}: listed on storm #{storm}.");
             return;
         }
@@ -216,8 +235,10 @@ public sealed class IntakeService
             try { section = IntakeTicketText.RunbookSection(await _runbook.ReadAsync(project, path, ct), r.Fingerprint); }
             catch (Exception e) when (e is not OperationCanceledException) { section = null; }
         }
+        var related = await RelatedAsync(project, issue, ct);
+        var waiting = r.Channel == IntakeChannels.CloudWatchAlarm ? await WaitingEvidenceAsync(project, r.Fingerprint, now, ct) : [];
         var made = await _tickets.CreateAsync(project, IntakeTicketText.Title(r),
-            IntakeTicketText.Description(r, regressionOf, section, cfg.Runbook), null, null, Landing,
+            IntakeTicketText.Description(r, regressionOf, section, cfg.Runbook, related: related, evidence: waiting.Select(w => w.RawBody!).ToList()), null, null, Landing,
             priority: r.Severity,
             skipClassroomAnalysis: _registry?.GetProjectConfig(project).SkipClassroomAnalysisByDefault ?? false,
             filing: new TicketFiling(RegressionOf: regressionOf, IntakeChannel: r.Channel, IntakeIssueId: issue.Id));
@@ -227,9 +248,75 @@ public sealed class IntakeService
         issue.HeldIn = null;
         issue.TicketHistory = string.IsNullOrEmpty(issue.TicketHistory) ? $"{made.Id}" : $"{issue.TicketHistory},{made.Id}";
         (issue.UnnotedOccurrences, issue.LastNotedAt) = (0, now);
+        foreach (var w in waiting) (w.TicketId, w.RawBody, w.RawAttributes) = (made.Id, null, null);
         await _db.SaveChangesAsync(ct);
+        if (r.Channel == IntakeChannels.CloudWatchAlarm) await NoteAlarmOnOpenTicketsAsync(project, issue, made.Id, ct);
         (log.Outcome, log.TicketId, log.Note) = (IntakeOutcomes.Filed, made.Id,
             regressionOf is { } old ? $"Came back after #{old} was Done: filed #{made.Id}." : $"Filed #{made.Id}.");
+    }
+
+    // ---- what else was happening ----------------------------------------------------------
+
+    /// <summary>The project's other issues seen close to this one, the alarms first: they are the likeliest to name a shared cause.</summary>
+    private async Task<List<IntakeIssue>> RelatedAsync(string project, IntakeIssue issue, CancellationToken ct)
+    {
+        var (from, to) = (issue.LastSeen - RelatedWithin, issue.LastSeen + RelatedWithin);
+        var near = await _db.IntakeIssues.AsNoTracking()
+            .Where(i => i.ProjectKey == project && i.Id != issue.Id && !i.Muted && i.LastSeen >= from && i.LastSeen <= to)
+            .ToListAsync(ct);
+        return near.OrderByDescending(i => i.Channel == IntakeChannels.CloudWatchAlarm).ThenByDescending(i => i.LastSeen).Take(MaxRelated).ToList();
+    }
+
+    /// <summary>A firing alarm, named once on each open intake ticket whose problem was happening at the same time.</summary>
+    private async Task NoteAlarmOnOpenTicketsAsync(string project, IntakeIssue alarm, int exceptTicket, CancellationToken ct)
+    {
+        var (from, to) = (alarm.LastSeen - RelatedWithin, alarm.LastSeen + RelatedWithin);
+        var ids = await _db.IntakeIssues.AsNoTracking()
+            .Where(i => i.ProjectKey == project && i.Id != alarm.Id && i.TicketId != null && i.TicketId != exceptTicket && i.LastSeen >= from && i.LastSeen <= to)
+            .Select(i => i.TicketId!.Value).Distinct().ToListAsync(ct);
+        if (ids.Count == 0) return;
+        var open = await _db.Tickets.AsNoTracking().Where(t => ids.Contains(t.Id) && t.Phase != TicketPhase.Done).Select(t => t.Id).ToListAsync(ct);
+        var note = IntakeTicketText.RelatedAlarm(alarm);
+        foreach (var id in open) await _tickets.AddCommentAsync(id, note, AuthorKind.System);
+    }
+
+    // ---- evidence from the project's own half ----------------------------------------------
+
+    /// <summary>
+    /// On the alarm's open ticket as a note. With no ticket yet it waits in its own log row, because
+    /// the two messages can arrive in either order, and goes into the ticket when that is filed.
+    /// </summary>
+    private async Task EvidenceAsync(string project, IntakeReport r, IntakeMessageLog log, CancellationToken ct)
+    {
+        var issue = await _db.IntakeIssues.AsNoTracking().FirstOrDefaultAsync(
+            i => i.ProjectKey == project && i.Channel == r.Channel && i.Fingerprint == r.Fingerprint, ct);
+        log.IssueId = issue?.Id;
+        log.Outcome = IntakeOutcomes.Noted;
+        var ticket = issue?.TicketId is { } tid ? await _db.Tickets.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tid, ct) : null;
+        if (ticket is not null && ticket.Phase != TicketPhase.Done)
+        {
+            await _tickets.AddCommentAsync(ticket.Id, IntakeTicketText.EvidenceNote(r.Body), AuthorKind.System);
+            (log.TicketId, log.Note) = (ticket.Id, $"Evidence: added to #{ticket.Id}.");
+            return;
+        }
+        // A held alarm has no ticket of its own, and its evidence is what the storm's ticket most needs.
+        if (issue?.HeldIn is { } window
+            && await _db.IntakeStorms.AsNoTracking().FirstOrDefaultAsync(s => s.ProjectKey == project && s.Window == window, ct) is { } storm)
+        {
+            await _tickets.AddCommentAsync(storm.TicketId, IntakeTicketText.EvidenceNote(r.Body), AuthorKind.System);
+            (log.TicketId, log.Note) = (storm.TicketId, $"Evidence: added to storm #{storm.TicketId}.");
+            return;
+        }
+        (log.RawBody, log.RawAttributes, log.Note) = (r.Body.Length > MaxRawBody ? r.Body[..MaxRawBody] : r.Body, r.Fingerprint, "Evidence: waiting for the alarm's ticket.");
+    }
+
+    private async Task<List<IntakeMessageLog>> WaitingEvidenceAsync(string project, string alarm, DateTime now, CancellationToken ct)
+    {
+        var since = now - EvidenceWaits;
+        return await _db.IntakeMessages
+            .Where(m => m.ProjectKey == project && m.Adapter == AlarmEvidenceAdapter.Kind && m.TicketId == null
+                && m.RawBody != null && m.RawAttributes == alarm && m.HandledAt >= since)
+            .OrderBy(m => m.HandledAt).ToListAsync(ct);
     }
 
     /// <summary>The window that is full, when one is: the day's before the hour's, so a day that is spent holds for the rest of the day.</summary>

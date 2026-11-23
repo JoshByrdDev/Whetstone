@@ -16,6 +16,8 @@ public static class IntakeStates
     public const string Cleared = "cleared";
     /// <summary>An alarm that cannot tell (INSUFFICIENT_DATA): noted, never filed.</summary>
     public const string Unknown = "unknown";
+    /// <summary>What a project's own half gathered about an alarm: added to its ticket, never a problem of its own.</summary>
+    public const string Evidence = "evidence";
 }
 
 /// <summary>
@@ -53,7 +55,7 @@ public interface IIntakeAdapter
 /// <summary>The adapters intake knows, tried in order. The first that recognises a message reads it.</summary>
 public static class IntakeAdapters
 {
-    public static readonly IReadOnlyList<IIntakeAdapter> All = [new SentryIssueAdapter(), new CloudWatchAlarmAdapter()];
+    public static readonly IReadOnlyList<IIntakeAdapter> All = [new SentryIssueAdapter(), new AlarmEvidenceAdapter(), new CloudWatchAlarmAdapter()];
 
     /// <summary>The report, or null when no adapter recognised the message - or one recognised it and could not read it.</summary>
     public static (IntakeReport? Report, string? Problem) Read(IntakeEnvelope m)
@@ -141,6 +143,10 @@ public sealed class SentryIssueAdapter : IIntakeAdapter
 
         var b = new StringBuilder();
         b.AppendLine($"- **What happened:** {IntakeAdapters.OneLine(top is null ? title : $"{top.Type}: {top.Value}", 500)}");
+        // The oldest of a chain is what actually went wrong; the rest wrap it.
+        if (exceptions.Count > 1)
+            b.AppendLine($"- **Underlying error:** `{IntakeAdapters.OneLine($"{exceptions[0].Type}: {exceptions[0].Value}", 500)}`");
+        if (tags.TryGetValue("cause_code", out var causeCode)) b.AppendLine($"- **Cause code:** `{IntakeAdapters.OneLine(causeCode, 60)}`");
         if (!string.IsNullOrWhiteSpace(culprit)) b.AppendLine($"- **Where:** `{IntakeAdapters.OneLine(culprit)}`");
         if (release is not null) b.AppendLine($"- **Release:** `{IntakeAdapters.OneLine(release, 120)}`");
         foreach (var k in new[] { "environment", "transaction", "route", "url", "step" })
@@ -167,7 +173,11 @@ public sealed class SentryIssueAdapter : IIntakeAdapter
             }
         }
 
-        var other = tags.Where(t => t.Key is not ("environment" or "transaction" or "route" or "url" or "step" or "release")).Take(20).ToList();
+        AppendRequest(b, ev);
+        AppendBreadcrumbs(b, ev);
+        AppendContext(b, ev);
+
+        var other = tags.Where(t => t.Key is not ("environment" or "transaction" or "route" or "url" or "step" or "release" or "cause_code")).Take(20).ToList();
         if (other.Count > 0)
         {
             b.AppendLine();
@@ -180,6 +190,77 @@ public sealed class SentryIssueAdapter : IIntakeAdapter
             IntakeAdapters.OneLine(where is not null && !title.Contains(where) ? $"{title} in {where}" : title, 200),
             b.ToString().TrimEnd(), SeverityOf(IntakeAdapters.Str(issue, "level")), lastSeen, count,
             release, IntakeAdapters.Str(issue, "permalink"), IsBug: true, IsTest: test, FirstSeen: firstSeen);
+    }
+
+    private const int MaxBreadcrumbs = 15;
+    private const int MaxContextLines = 25;
+
+    /// <summary>An event's section in either shape: the API's <c>entries[type].data</c>, or the raw event's own key.</summary>
+    private static JsonElement Section(JsonElement ev, string name)
+    {
+        var entries = IntakeAdapters.Obj(ev, "entries");
+        if (entries.ValueKind == JsonValueKind.Array)
+            foreach (var e in entries.EnumerateArray())
+                if (IntakeAdapters.Str(e, "type") == name) return IntakeAdapters.Obj(e, "data");
+        return IntakeAdapters.Obj(ev, name);
+    }
+
+    /// <summary>The method and path. Never the query or fragment, which are a visitor's values rather than where the error was.</summary>
+    private static void AppendRequest(StringBuilder b, JsonElement ev)
+    {
+        var r = Section(ev, "request");
+        var url = IntakeAdapters.Str(r, "url");
+        if (string.IsNullOrWhiteSpace(url)) return;
+        var cut = url.IndexOfAny(['?', '#']);
+        if (cut >= 0) url = url[..cut];
+        b.AppendLine();
+        b.AppendLine("### Request");
+        b.AppendLine();
+        b.AppendLine($"`{IntakeAdapters.OneLine($"{IntakeAdapters.Str(r, "method") ?? "?"} {url}", 300)}`");
+    }
+
+    private static void AppendBreadcrumbs(StringBuilder b, JsonElement ev)
+    {
+        var section = Section(ev, "breadcrumbs");
+        var values = section.ValueKind == JsonValueKind.Array ? section : IntakeAdapters.Obj(section, "values");
+        if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() == 0) return;
+        b.AppendLine();
+        b.AppendLine("### What led up to it");
+        b.AppendLine();
+        foreach (var c in values.EnumerateArray().TakeLast(MaxBreadcrumbs))
+        {
+            var what = IntakeAdapters.Str(c, "message") ?? IntakeAdapters.Str(IntakeAdapters.Obj(c, "data"), "url") ?? IntakeAdapters.Str(c, "type") ?? "";
+            b.AppendLine($"- `{IntakeAdapters.OneLine(BreadcrumbTime(IntakeAdapters.Str(c, "timestamp")), 30)}` {IntakeAdapters.OneLine(IntakeAdapters.Str(c, "category") ?? "event", 60)}: `{IntakeAdapters.OneLine(what, 240)}`");
+        }
+    }
+
+    /// <summary>The API's ISO time as it is; the raw event's epoch seconds made readable.</summary>
+    private static string BreadcrumbTime(string? t) =>
+        double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out var secs)
+            ? DateTimeOffset.FromUnixTimeMilliseconds((long)(secs * 1000)).UtcDateTime.ToString("HH:mm:ss 'UTC'", CultureInfo.InvariantCulture)
+            : t ?? "?";
+
+    /// <summary>The event's extra data and contexts, their plain values only. The trace's ids help nobody reading a ticket.</summary>
+    private static void AppendContext(StringBuilder b, JsonElement ev)
+    {
+        var lines = new List<string>();
+        foreach (var name in new[] { "context", "extra" })
+        {
+            var o = IntakeAdapters.Obj(ev, name);
+            if (o.ValueKind != JsonValueKind.Object) continue;
+            foreach (var p in o.EnumerateObject())
+                if (IntakeAdapters.Str(o, p.Name) is { } v) lines.Add($"- `{IntakeAdapters.OneLine(p.Name, 60)}`: `{IntakeAdapters.OneLine(v, 200)}`");
+        }
+        var contexts = IntakeAdapters.Obj(ev, "contexts");
+        if (contexts.ValueKind == JsonValueKind.Object)
+            foreach (var c in contexts.EnumerateObject().Where(c => c.Name != "trace" && c.Value.ValueKind == JsonValueKind.Object))
+                foreach (var p in c.Value.EnumerateObject().Where(p => p.Name != "type"))
+                    if (IntakeAdapters.Str(c.Value, p.Name) is { } v) lines.Add($"- `{IntakeAdapters.OneLine($"{c.Name}.{p.Name}", 60)}`: `{IntakeAdapters.OneLine(v, 200)}`");
+        if (lines.Count == 0) return;
+        b.AppendLine();
+        b.AppendLine("### Context");
+        b.AppendLine();
+        foreach (var l in lines.Take(MaxContextLines)) b.AppendLine(l);
     }
 
     private static string Stamp(DateTime? t) => t is null ? "unknown" : t.Value.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
@@ -249,6 +330,49 @@ public sealed class SentryIssueAdapter : IIntakeAdapter
             list.Add(new Thrown(IntakeAdapters.Str(v, "type") ?? "Error", IntakeAdapters.Str(v, "value") ?? "", frames));
         }
         return list;
+    }
+}
+
+/// <summary>
+/// What a project's own half gathered in its own account when an alarm fired: a message with the
+/// attribute <c>kind = alarm-evidence</c> whose body is <c>{ "alarmName", "at", "sections": [{ "title", "lines" }] }</c>.
+/// Already scrubbed by the project. It belongs to the alarm's ticket, so its fingerprint is the alarm's name.
+/// </summary>
+public sealed class AlarmEvidenceAdapter : IIntakeAdapter
+{
+    public const string Kind = "alarm-evidence";
+    private const int MaxSections = 8;
+    private const int MaxLines = 40;
+    public string Name => Kind;
+
+    public IntakeReport? TryRead(IntakeEnvelope m)
+    {
+        if (!m.Attributes.TryGetValue("kind", out var kind) || !kind.Equals(Kind, StringComparison.OrdinalIgnoreCase)) return null;
+        using var doc = JsonDocument.Parse(m.Body);
+        var root = doc.RootElement;
+        var alarm = IntakeAdapters.Str(root, "alarmName");
+        if (string.IsNullOrWhiteSpace(alarm)) throw new FormatException("the evidence names no alarm");
+        var at = IntakeAdapters.Time(IntakeAdapters.Str(root, "at"));
+        var b = new StringBuilder();
+        var sections = IntakeAdapters.Obj(root, "sections");
+        if (sections.ValueKind == JsonValueKind.Array)
+            foreach (var s in sections.EnumerateArray().Take(MaxSections))
+            {
+                b.AppendLine($"#### {IntakeAdapters.OneLine(IntakeAdapters.Str(s, "title") ?? "Evidence", 120)}");
+                b.AppendLine();
+                var lines = IntakeAdapters.Obj(s, "lines");
+                var any = false;
+                if (lines.ValueKind == JsonValueKind.Array)
+                    foreach (var l in lines.EnumerateArray().Where(l => l.ValueKind == JsonValueKind.String).Take(MaxLines))
+                    {
+                        b.AppendLine($"- `{IntakeAdapters.OneLine(l.GetString(), 400).Replace('`', '\'')}`");
+                        any = true;
+                    }
+                if (!any) b.AppendLine("Nothing found.");
+                b.AppendLine();
+            }
+        return new IntakeReport(Name, IntakeChannels.CloudWatchAlarm, alarm!, IntakeStates.Evidence, $"Evidence for {IntakeAdapters.OneLine(alarm, 180)}",
+            b.ToString().TrimEnd(), TicketPriority.Normal, at, null, null, null, IsBug: false);
     }
 }
 

@@ -328,4 +328,97 @@ public class IntakeServiceTests : IDisposable
         await using var db = Ctx();
         Assert.Empty(await db.IntakeMessages.Where(x => x.MessageId == m.MessageId).ToListAsync());
     }
+
+    private const string ChainEvent = """
+        {"issue":{"id":"77","title":"Error: Failed query","count":"3","level":"error","firstSeen":"2026-11-16T14:05:00Z","lastSeen":"2026-11-16T14:06:00Z"},
+         "event":{"tags":[{"key":"cause_code","value":"53300"}],
+           "entries":[
+             {"type":"exception","data":{"values":[{"type":"PostgresError","value":"too many clients already"},{"type":"Error","value":"Failed query"}]}},
+             {"type":"breadcrumbs","data":{"values":[{"timestamp":"2026-11-16T14:04:59Z","category":"db","message":"opened a connection"}]}},
+             {"type":"request","data":{"method":"GET","url":"https://example.test/a/b?email=x#y"}}],
+           "contexts":{"runtime":{"name":"node","type":"runtime"},"trace":{"trace_id":"abc"}}}}
+        """;
+
+    private void SendEvidence(string alarm) => _queue.Send(
+        $$"""{"alarmName":"{{alarm}}","at":"2026-11-16T14:05:00Z","sections":[{"title":"Database events","lines":["the instance restarted"]},{"title":"Logs","lines":[]}]}""",
+        new Dictionary<string, string> { ["kind"] = AlarmEvidenceAdapter.Kind });
+
+    private static string AlarmName => System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonDocument.Parse(IntakeAdapterTests.Fixture("cloudwatch-alarm-sns.json")).RootElement.GetProperty("Message").GetString()!).RootElement.GetProperty("AlarmName").GetString()!;
+
+    [Fact]
+    public async Task A_ticket_leads_with_the_underlying_error_and_carries_what_the_event_holds()
+    {
+        _queue.Send(ChainEvent, new Dictionary<string, string> { ["kind"] = "sentry-issue" });
+        await Poll();
+        var d = Assert.Single(await Tickets()).Description!;
+        Assert.Contains("**Underlying error:** `PostgresError: too many clients already`", d);
+        Assert.Contains("**Cause code:** `53300`", d);
+        Assert.Contains("opened a connection", d);
+        Assert.Contains("`GET https://example.test/a/b`", d);
+        Assert.DoesNotContain("email=x", d);
+        Assert.Contains("`runtime.name`: `node`", d);
+        Assert.DoesNotContain("trace_id", d);
+        Assert.Contains("Do not block to ask the owner", d);
+    }
+
+    [Fact]
+    public async Task A_ticket_names_what_else_was_reported_around_it()
+    {
+        SendAlarm();
+        await Poll();
+        _now = _now.AddMinutes(1);
+        _queue.Send(ChainEvent, new Dictionary<string, string> { ["kind"] = "sentry-issue" });
+        await Poll();
+        var all = await Tickets();
+        Assert.Contains("Also reported around this time", all[1].Description);
+        Assert.Contains("[alarm]", all[1].Description);
+    }
+
+    [Fact]
+    public async Task An_alarm_held_by_the_limit_is_still_noted_on_the_open_tickets_it_may_explain()
+    {
+        _cfg = _cfg with { Limits = new IntakeLimits(1, 20) };
+        _queue.Send(ChainEvent, new Dictionary<string, string> { ["kind"] = "sentry-issue" });
+        await Poll();
+        var alarm = IntakeAdapterTests.Fixture("cloudwatch-alarm-sns.json");
+        _queue.Send(alarm);
+        await Poll();
+        var first = (await Tickets()).First();
+        Assert.Contains(first.Comments, c => c.Body.Contains("an alarm fired around the same time"));
+    }
+
+    [Fact]
+    public async Task Evidence_after_the_alarm_is_a_note_and_before_it_goes_into_the_ticket()
+    {
+        SendAlarm();
+        await Poll();
+        SendEvidence(AlarmName);
+        await Poll();
+        Assert.Contains(Assert.Single(await Tickets()).Comments, c => c.Body.Contains("the instance restarted"));
+
+        await using (var db = Ctx()) { db.IntakeIssues.RemoveRange(db.IntakeIssues); db.Tickets.RemoveRange(db.Tickets); await db.SaveChangesAsync(); }
+        _now = _now.AddMinutes(2);
+        SendEvidence(AlarmName);
+        await Poll();
+        Assert.Empty(await Tickets());
+        _queue.Send(IntakeAdapterTests.Fixture("cloudwatch-alarm-sns.json"));
+        await Poll();
+        var t = Assert.Single(await Tickets());
+        Assert.Contains("Evidence gathered when the alarm fired", t.Description);
+        Assert.Contains("the instance restarted", t.Description);
+    }
+
+    [Fact]
+    public async Task Evidence_for_a_held_alarm_reaches_the_storm_ticket()
+    {
+        _cfg = _cfg with { Limits = new IntakeLimits(1, 20) };
+        SendSentry();
+        await Poll();
+        SendAlarm();
+        await Poll();
+        SendEvidence(AlarmName);
+        await Poll();
+        var storm = (await Tickets()).Single(t => t.IntakeChannel == IntakeChannels.Storm);
+        Assert.Contains(storm.Comments, c => c.Body.Contains("the instance restarted"));
+    }
 }

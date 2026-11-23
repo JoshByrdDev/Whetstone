@@ -109,6 +109,17 @@ The first two adapters:
   `cleared` for `OK` (an `INSUFFICIENT_DATA` is noted, never filed). The body carries the alarm's
   description, `NewStateReason` and the threshold.
 
+- **`alarm-evidence`**, when a message has the attribute `kind = alarm-evidence`: the body is
+  `{ "alarmName", "at", "sections": [{ "title", "lines": [] }] }`, what the project's own half
+  gathered in its own account when that alarm fired, already scrubbed. It is never a problem of its
+  own: it goes into the alarm's ticket, as a note on one already open, on the storm's ticket when the
+  alarm was held back, or waits up to an hour for a ticket when it beat the alarm to the queue.
+
+A ticket also names the project's other reports within 15 minutes of it, alarms first, and an alarm
+that fires later is noted on the open tickets it may explain, even when the limits held it back. A
+worker never blocks to ask the owner to read a report: what it holds is on the ticket, and what is
+missing was not captured.
+
 A message no adapter recognises is kept (section 6, "Unrecognised") and deleted from the queue, so
 one malformed message never blocks the rest.
 
