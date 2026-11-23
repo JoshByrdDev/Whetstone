@@ -347,11 +347,12 @@ public class DashboardDbContext : DbContext
             e.Property(r => r.PrId).HasMaxLength(64);
             e.Property(r => r.PrUrl).HasMaxLength(1024);
             e.Property(r => r.SourceBranch).HasMaxLength(256);
-            e.Property(r => r.Repo).HasMaxLength(128);
+            e.Property(r => r.Repos).HasMaxLength(1024);
             e.Property(r => r.TargetBranch).HasMaxLength(256);
             e.Property(r => r.PrAuthor).HasMaxLength(128);
-            e.Property(r => r.ReviewedAtSha).HasMaxLength(64);
-            e.Property(r => r.HeadSha).HasMaxLength(64);
+            // dir@sha per repo under review on a project of several (QaCommits).
+            e.Property(r => r.ReviewedAtSha).HasMaxLength(1024);
+            e.Property(r => r.HeadSha).HasMaxLength(1024);
             e.Property(r => r.Verdict).HasConversion<string>().HasMaxLength(32);
             e.HasOne(r => r.Ticket).WithOne(t => t.ReviewTarget!)
                 .HasForeignKey<ReviewTarget>(r => r.TicketId).OnDelete(DeleteBehavior.Cascade);
@@ -488,7 +489,9 @@ public class DashboardDbContext : DbContext
             e.Property(c => c.Severity).HasConversion<string>().HasMaxLength(16);
             e.Property(c => c.Status).HasConversion<string>().HasMaxLength(16);
             e.Property(c => c.Author).HasConversion<string>().HasMaxLength(16);
-            e.Property(c => c.AnchorSha).HasMaxLength(64);
+            // dir@sha per repo for a comment on the whole of a review of several (ReviewRepos.HeadOf).
+            e.Property(c => c.AnchorSha).HasMaxLength(1024);
+            e.Property(c => c.Repo).HasMaxLength(128);
             e.Property(c => c.ExternalThreadId).HasMaxLength(128);
             // Every read is "this ticket's staged comments, in display order".
             e.HasIndex(c => new { c.TicketId, c.Order });

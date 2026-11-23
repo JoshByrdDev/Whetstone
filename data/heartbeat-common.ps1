@@ -507,6 +507,34 @@ function Set-TicketBranch {
     catch { Write-Log "  Could not record branch '$Branch' on ticket #${TicketId}: $($_.Exception.Message)" }
 }
 
+# Record what a review pass on a project of several repos checked out: each repo under review and
+# its commit (Resolve-ReviewWorkspace's heads). True once the board has them. A board that predates
+# the route answers 404 - a worker can run on newer scripts than the app it reports to, until that
+# app is restarted - and the run goes ahead as it did before the route existed. Two tries, since a
+# false here keeps the run from starting.
+function Set-ReviewHeads {
+    param([string]$TicketId, [object[]]$Heads)
+    if (-not $DashboardUrl) { return $true }
+    $body = @{ heads = @(@($Heads) | ForEach-Object { @{ dir = "$($_.dir)"; sha = "$($_.sha)" } }) } | ConvertTo-Json -Compress -Depth 4
+    foreach ($try in 1..2) {
+        try {
+            Invoke-RestMethod -Uri "$DashboardUrl/api/tickets/$TicketId/review/heads" -Method Put `
+                -ContentType $JsonContentType -Body (ConvertTo-JsonBody $body) -TimeoutSec 10 | Out-Null
+            return $true
+        }
+        catch {
+            $status = $null
+            try { $status = [int]$_.Exception.Response.StatusCode } catch { }
+            if ($status -eq 404) {
+                Write-Log "  The board has no route for the repos under review yet (it predates these scripts); going ahead without recording them."
+                return $true
+            }
+            Write-Log "  Could not record the repos under review on ticket #${TicketId} (try $try): $($_.Exception.Message)"
+        }
+    }
+    return $false
+}
+
 # POST a phase move through the heartbeat's route, which records it as the System's. A board that
 # predates that route answers 404 - a worker can run on newer scripts than the app it reports to,
 # until that app is restarted - and then the people's route takes it rather than the move being lost.

@@ -44,19 +44,22 @@ Most projects are one repo, and this section does not apply to them. When your p
 
 ## A review in a workspace of several repos - only when your prompt lists **Repos**
 
-When it does, one repo in the list is marked **under review**: the pull request is in it, and it is checked out detached at their branch. Every other repo is detached at its own base, there so you can read - and, in Part B, run - the code their change has to work with.
+When it does, every repo their branch has work in is marked **under review**, checked out detached at their branch - one change is often a pull request in each of two repos, the API and the screen that calls it, and they are reviewed as one. Every other repo is detached at its own base, there so you can read - and, in Part B, run - the code their change has to work with. The Repos list names the commit of each repo under review; those are already recorded as what this pass read.
 
 - **The section above is written for building, and only half of it holds here.** Run git inside a repo, never at the root; use that repo's own base ref; name the repo. Nothing about committing applies: this phase changes nothing, in any repo.
-- **Part A is about the repo under review.** `git rev-parse HEAD` for `set_reviewed_commit`, and every `git log` and `git diff` against `<target>`, run in that repo (`git -C <repo> ...`), with that repo's base ref from the Repos list standing in for "this repo's base branch".
-- **The other repos are evidence, not the subject.** A caller in another repo that the change breaks is a finding: stage it against the line in the repo under review that breaks it, and name the caller in the body (`alpha-web/src/api.ts:40 still sends the old field`).
-- **`filePath` in `add_review_comment` is relative to the repo under review**, with no repo folder in front: the comment is read in that repo's pull request.
+- **Do not call `set_reviewed_commit`.** The workspace recorded each repo's commit before you started, and every comment is anchored to its own repo's.
+- **Part A is about every repo under review.** Every `git log` and `git diff` against `<target>` runs in each of them (`git -C <repo> ...`), with that repo's base ref from the Repos list standing in for "this repo's base branch". Read the diffs together: a field one repo starts sending and the other starts reading is one finding or none, not two half-findings.
+- **When several are under review, judge each against the other's branch, never its base.** A screen that calls an endpoint their API branch adds is correct, even though the API's base has no such endpoint. Asking the author for "the other pull request" when it is in your workspace is a wrong finding.
+- **The acceptance criteria are met or not by the change as a whole.** Map each to the repo, or the pair, that delivers it; an AC that needs both and is half done is a finding in the repo that is missing its half.
+- **The other repos are evidence, not the subject.** A caller in a repo at its base that the change breaks is a finding: stage it against the line under review that breaks it, and name the caller in the body (`alpha-web/src/api.ts:40 still sends the old field`).
+- **`filePath` in `add_review_comment` starts with its repo's folder when several are under review** (`alpha-web/src/screen.tsx`), or pass `repo`: each comment goes into that repo's pull request. When only one is under review it is relative to that repo, with no folder in front. A comment on the change as a whole has no file and belongs to neither.
 
 ## Ticket state - use the `tickets` MCP tools
 
 - `get_ticket` for the ticket: `description`, `qaItems`, `skipQaTesting`, `review` (the branch, the PR, and what a previous pass already read), and `reviewComments` (what a previous pass already said).
 - **Read the attachments.** `get_ticket` returns the linked issue's attachments with a `localPath` you open with the Read tool. On this track they matter more than usual: the diff tells you what they built, and the design PDF or annotated screenshot is what tells you whether it is what was *asked for*. Call `get_issue_context` (READ-ONLY) for the full acceptance criteria - on a review ticket that issue is the closest thing you have to a spec, because you were not in the room when the work was planned.
 - `add_review_comment` per finding, as you find it. `set_review_verdict` once, at the end.
-- `set_reviewed_commit` once, at the start.
+- `set_reviewed_commit` once, at the start - except in a workspace of several repos, where it is already recorded.
 
 ## Code search - `codebase-retrieval` first for "where" and "how"
 
@@ -81,7 +84,7 @@ git rev-parse HEAD
 git log --oneline -5
 ```
 
-Call **`set_reviewed_commit`** with the full sha `git rev-parse HEAD` prints. Every comment you stage afterwards is anchored to it, and that anchor is what tells the *next* pass which of your findings still describe the branch and which were written against code the author has since pushed over. Skip this and your work silently loses its expiry date.
+In a workspace of several repos, run both in each repo under review (`git -C <repo> ...`) and check each HEAD against the commit the Repos list names for it; those are already recorded, so skip `set_reviewed_commit`. Otherwise, call **`set_reviewed_commit`** with the full sha `git rev-parse HEAD` prints. Every comment you stage afterwards is anchored to it, and that anchor is what tells the *next* pass which of your findings still describe the branch and which were written against code the author has since pushed over. Skip this and your work silently loses its expiry date.
 
 Do **not** run `git checkout`, `git switch`, `git commit`, `git push`, or create a branch. If HEAD is not what the ticket's `review.sourceBranch` should resolve to, `add_comment` with what you actually got and `set_phase` to `Blocked`.
 
@@ -137,6 +140,8 @@ Read the QA ports and login from this project's **dashboard config** - `project.
 **Restart it from scratch - do not reuse whatever is already running.** A running instance may be someone else's build. You hold this project's `app-stack` lease, so nothing else can be using it while you do.
 
 **A container reporting healthy is not evidence it compiled this branch.** Where a project shares build output between checkouts, an incremental build can decide nothing needs recompiling and start cleanly on someone else's binaries. Confirm the code you are reviewing is in the artefact that actually runs. On this track that mistake is especially expensive: a clean pass on code the branch never changed becomes an approval you send to another person.
+
+**In a workspace of several repos, run every repo from the workspace** - each under review at their branch, the rest at their base - so a check that crosses them (the screen showing what the API now returns) is driven end to end. "The other side is not in this review" is not a reason to mark a check Blocked when the Repos list has that side under review.
 
 **Stop the app tier only - not the database.** Name the services you stop; a bare project-wide `docker compose down` takes shared infrastructure other agents are using with it.
 

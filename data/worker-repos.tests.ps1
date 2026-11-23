@@ -105,10 +105,10 @@ function Member {
 }
 
 function Open-Workspace {
-    param([object[]]$Members, [string]$Branch, [string]$Skill = 'speculate', [string]$Review = '', [string]$ReviewRepo = '',
+    param([object[]]$Members, [string]$Branch, [string]$Skill = 'speculate', [string]$Review = '', [string[]]$ReviewRepos = @(),
         [bool]$MergeLocally = $false)
     return Resolve-Workspace -Members $Members -WorktreeRoot (Join-Path $root 'wt') -Skill $Skill -TicketId '7' `
-        -RecordedBranch $Branch -IssueBranchToken '' -BranchPrefix '' -ReviewBranch $Review -ReviewRepo $ReviewRepo `
+        -RecordedBranch $Branch -IssueBranchToken '' -BranchPrefix '' -ReviewBranch $Review -ReviewRepos $ReviewRepos `
         -MergeLocally $MergeLocally -SetupTimeoutMinutes 2
 }
 
@@ -320,19 +320,29 @@ try {
     Add-Commit -Dir $theirs -File 'theirs.txt' -Subject 'their change'
     git -C $theirs push -q -u origin someone/theirs *> $null
 
-    Check 'a review that names no repo is refused' ((Open-Workspace -Members $members -Branch '' -Review 'someone/theirs').reason -match 'does not say which repo') $true
-    Check '... and one that names no repo of the project' ((Open-Workspace -Members $members -Branch '' -Review 'someone/theirs' -ReviewRepo 'alpha-nope').reason -match "'alpha-nope', which is not one") $true
-    Check '... and one in a read-only repo' ((Open-Workspace -Members $members -Branch '' -Review 'someone/theirs' -ReviewRepo 'alpha-infra').reason -match 'keeps read-only') $true
+    # The same branch name in alpha-web too, but with nothing of its own yet: the author made it in
+    # both and has only changed the API so far. That is not a pull request to review.
+    $theirsWeb = Join-Path $root 'their-web'
+    git clone -q -b main (git -C $web remote get-url origin) $theirsWeb *> $null
+    Set-Identity $theirsWeb
+    git -C $theirsWeb checkout -q -b someone/theirs *> $null
+    git -C $theirsWeb push -q -u origin someone/theirs *> $null
+
+    Check 'a review of a branch on origin nowhere is refused' ((Open-Workspace -Members $members -Branch '' -Review 'someone/nothing').reason -match "'someone/nothing' was not found on origin with commits of its own") $true
+    Check '... and one that names no repo of the project' ((Open-Workspace -Members $members -Branch '' -Review 'someone/theirs' -ReviewRepos @('alpha-nope')).reason -match "'alpha-nope', which is not one") $true
+    Check '... and one in a read-only repo' ((Open-Workspace -Members $members -Branch '' -Review 'someone/theirs' -ReviewRepos @('alpha-infra')).reason -match 'keeps read-only') $true
 
     $script:log.Clear()
-    $rv = Open-Workspace -Members $members -Branch '' -Skill 'review-pr' -Review 'someone/theirs' -ReviewRepo 'alpha-api'
-    Check 'a review in one repo: ok' $rv.ok $true
-    Check '... in a workspace named after the repo and their branch' $rv.path (Join-Path (Join-Path $root 'wt') 'review-alpha-api-someone-theirs')
+    $rv = Open-Workspace -Members $members -Branch '' -Skill 'review-pr' -Review 'someone/theirs'
+    Check 'a review that names no repo finds the one their branch has work in: ok' $rv.ok $true
+    if (-not $rv.ok) { Write-Host "      $($rv.reason)" -ForegroundColor Red }
+    Check '... in a workspace named after their branch' $rv.path (Join-Path (Join-Path $root 'wt') 'review-someone-theirs')
     Check '... holding every repo, in order' (Dirs $rv.members) 'alpha-web,alpha-api,alpha-infra'
-    Check '... the one under review marked, and only it' ((@($rv.members | Where-Object { $_.underReview } | ForEach-Object { $_.dir })) -join ',') 'alpha-api'
+    Check '... the one under review marked, and only it - not the repo where the branch has nothing' ((@($rv.members | Where-Object { $_.underReview } | ForEach-Object { $_.dir })) -join ',') 'alpha-api'
     $rApi = (Find $rv 'alpha-api').path; $rWeb = (Find $rv 'alpha-web').path; $rInfra = (Find $rv 'alpha-infra').path
     Check 'their repo is at their branch as origin has it' (Get-Sha $rApi HEAD) (Get-Sha $api origin/someone/theirs)
     Check '... and the sha it hands back is that commit' $rv.sha (Get-Sha $api origin/someone/theirs)
+    Check '... and its heads name it, alone' ((@($rv.heads) | ForEach-Object { "$($_.dir)@$($_.sha)" }) -join ',') "alpha-api@$(Get-Sha $api origin/someone/theirs)"
     Check '... detached' "$(git -C $rApi symbolic-ref --quiet HEAD 2>$null)" ''
     Check '... with no local branch of theirs made' (Get-Sha $api 'refs/heads/someone/theirs') ''
     Check 'the others are at their bases' "$(Get-Sha $rWeb HEAD)|$(Get-Sha $rInfra HEAD)" "$(Get-Sha $web origin/main)|$(Get-Sha $infra origin/main)"
@@ -340,28 +350,43 @@ try {
     Check 'web and api set up together' "$(Test-Path (Join-Path $rWeb 'setup-count.txt'))|$(Test-Path (Join-Path $rApi 'setup-count.txt'))" 'True|True'
 
     $rnote = Format-ReposNote -Members $rv.members -Branch $rv.branch
-    Check 'its repos note names the repo under review, at their branch and its own base' ($rnote -match '`alpha-api` - \*\*under review\*\*: their branch `someone/theirs`, base ref `origin/develop`') $true
+    Check 'its repos note names the repo under review, at their branch and its own base' ($rnote -match "``alpha-api`` - \*\*under review\*\*: their branch ``someone/theirs`` at ``$(Get-Sha $api origin/someone/theirs)``, base ref ``origin/develop``") $true
     Check '... the others at their bases' (($rnote -match '`alpha-web` - at its base `origin/main`') -and ($rnote -match '`alpha-infra` - at its base `origin/main`')) $true
     Check '... and says comment paths are relative to that repo' ($rnote -match 'relative to `alpha-api`') $true
+    Check '... and that the commit is recorded already' ($rnote -match 'do not call `set_reviewed_commit`') $true
     Check '... and nothing about committing' ($rnote -match 'Commit in every repo') $false
 
-    # The author pushes again; the next pass reads what they pushed, in the workspace it already has.
+    # A repo the review names is under review whatever it holds: the owner said so.
+    $named = Open-Workspace -Members $members -Branch '' -Skill 'review-pr' -Review 'someone/theirs' -ReviewRepos @('alpha-web')
+    Check 'a named repo joins what is found' ((@($named.members | Where-Object { $_.underReview } | ForEach-Object { $_.dir })) -join ',') 'alpha-web,alpha-api'
+
+    # The author pushes again, and opens the other half of the change in alpha-web: the next pass
+    # reads both, together, in the workspace it already has.
     Add-Commit -Dir $theirs -File 'theirs.txt' -Subject 'their second change'
     git -C $theirs push -q origin someone/theirs *> $null
-    $rv2 = Open-Workspace -Members $members -Branch '' -Skill 'review-pr' -Review 'someone/theirs' -ReviewRepo 'alpha-api'
+    Add-Commit -Dir $theirsWeb -File 'screen.txt' -Subject 'the screen that calls it'
+    git -C $theirsWeb push -q origin someone/theirs *> $null
+    $rv2 = Open-Workspace -Members $members -Branch '' -Skill 'review-pr' -Review 'someone/theirs' -ReviewRepos @('alpha-api')
     Check 'the next pass: ok' $rv2.ok $true
     if (-not $rv2.ok) { Write-Host "      $($rv2.reason)" -ForegroundColor Red }
     Check '... at their new commit' (Get-Sha $rApi HEAD) (Get-Sha $theirs HEAD)
+    Check '... with the other half under review too' ((@($rv2.members | Where-Object { $_.underReview } | ForEach-Object { $_.dir })) -join ',') 'alpha-web,alpha-api'
+    Check '... at their branch there' (Get-Sha $rWeb HEAD) (Get-Sha $theirsWeb HEAD)
+    Check '... both in its heads, in config order' ((@($rv2.heads) | ForEach-Object { "$($_.dir)@$($_.sha)" }) -join ',') "alpha-web@$(Get-Sha $theirsWeb HEAD),alpha-api@$(Get-Sha $theirs HEAD)"
     Check '... in the same workspace, set up once' "$($rv2.path)|$((Get-Content (Join-Path $rApi 'setup-count.txt')).Count)" "$($rv.path)|1"
+    $rnote2 = Format-ReposNote -Members $rv2.members -Branch $rv2.branch
+    Check 'its repos note says the two are reviewed together' ($rnote2 -match '`alpha-web` and `alpha-api` are under review TOGETHER') $true
+    Check '... and that comment paths start with their repo' ($rnote2 -match 'starts with its repo''s folder') $true
+    Check '... and the read-only one is still only read' ($rnote2 -match '`alpha-infra` - at its base') $true
 
     # A run that changed a repo it was only given to read: the next pass will not start on it.
-    Add-Content -Path (Join-Path $rWeb 'README.md') -Value 'edited by a review' -Encoding ascii
-    $dirtyRv = Open-Workspace -Members $members -Branch '' -Skill 'review-pr' -Review 'someone/theirs' -ReviewRepo 'alpha-api'
-    Check 'a changed context repo stops the next pass' ($dirtyRv.reason -match '^alpha-web: the read-only repo .* has 1 changed file') $true
+    Add-Content -Path (Join-Path $rInfra 'README.md') -Value 'edited by a review' -Encoding ascii
+    $dirtyRv = Open-Workspace -Members $members -Branch '' -Skill 'review-pr' -Review 'someone/theirs'
+    Check 'a changed context repo stops the next pass' ($dirtyRv.reason -match '^alpha-infra: the read-only repo .* has 1 changed file') $true
     Check '... as a fault' $dirtyRv.fault $true
-    git -C $rWeb checkout -- README.md *> $null
+    git -C $rInfra checkout -- README.md *> $null
     Add-Content -Path (Join-Path $rApi 'theirs.txt') -Value 'fixed it for them' -Encoding ascii
-    $dirtyApi = Open-Workspace -Members $members -Branch '' -Skill 'review-pr' -Review 'someone/theirs' -ReviewRepo 'alpha-api'
+    $dirtyApi = Open-Workspace -Members $members -Branch '' -Skill 'review-pr' -Review 'someone/theirs'
     Check '... and so does a changed repo under review' ($dirtyApi.reason -match '^alpha-api: the review worktree .* has uncommitted changes') $true
     git -C $rApi checkout -- theirs.txt *> $null
 

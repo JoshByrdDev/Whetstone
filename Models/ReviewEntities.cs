@@ -38,11 +38,19 @@ public class ReviewTarget
     public string SourceBranch { get; set; } = "";
 
     /// <summary>
-    /// On a project of several repos, the folder name of the one their branch is in - a pull request
-    /// lives in one repo, so a review does too. The workspace holds that repo detached at their
-    /// branch and every other one detached at its base, there to be read. Null on a project of one.
+    /// On a project of several repos, the folders their branch is in, comma separated in config
+    /// order (<see cref="ReviewRepos"/>). Null on a project of one.
+    /// <para>
+    /// One change is often one pull request per repo - the API and the screen that calls it - and a
+    /// review of one of them alone, with the other repo at its base, judges half a change against
+    /// code that is not what will ship beside it. So a review is of every writable repo where
+    /// <c>origin/&lt;their branch&gt;</c> has commits of its own: found when the ticket is filed,
+    /// and found again by each pass (<c>Resolve-ReviewWorkspace</c>), which reports what it checked
+    /// out (<see cref="Services.TicketService.SetReviewHeadsAsync"/>) - a second pull request the
+    /// author opens later joins the review rather than needing a ticket of its own.
+    /// </para>
     /// </summary>
-    public string? Repo { get; set; }
+    public string? Repos { get; set; }
 
     /// <summary>What they are merging into. Falls back to the project's base branch when unset.</summary>
     public string? TargetBranch { get; set; }
@@ -52,13 +60,16 @@ public class ReviewTarget
 
     /// <summary>
     /// The commit the branch was at when a run last looked. This is the anchor everything else dates
-    /// against: a staged comment written here is a claim about these exact line numbers.
+    /// against: a staged comment written here is a claim about these exact line numbers. On a
+    /// project of several repos it is <c>dir@sha</c> per repo under review (<see cref="QaCommits"/>),
+    /// and a comment is anchored to its own repo's (<see cref="ReviewRepos.HeadOf"/>).
     /// </summary>
     public string? ReviewedAtSha { get; set; }
 
     /// <summary>
     /// The commit origin has now. Different from <see cref="ReviewedAtSha"/> means they have pushed
     /// since the last pass, which is the whole reason a review ticket loops rather than finishing.
+    /// Per repo, as <see cref="ReviewedAtSha"/> is.
     /// </summary>
     public string? HeadSha { get; set; }
 
@@ -124,6 +135,13 @@ public class ReviewComment
     /// </summary>
     public string? FilePath { get; set; }
 
+    /// <summary>
+    /// On a review of several repos, the one <see cref="FilePath"/> is in - and so the pull request
+    /// the comment is pasted into. Null on a project of one, and for a comment about the change as a
+    /// whole, which belongs to no one repo's pull request.
+    /// </summary>
+    public string? Repo { get; set; }
+
     /// <summary>1-based line in <see cref="FilePath"/>, or null for a whole-file comment.</summary>
     public int? Line { get; set; }
 
@@ -178,4 +196,48 @@ public class ReviewComment
 
     /// <summary>Display order within the ticket; ties break on id.</summary>
     public int Order { get; set; }
+}
+
+/// <summary>
+/// The repos a review is of (<see cref="ReviewTarget.Repos"/>), and which commit of them a comment
+/// is about. Written once here, so the filing route, the comment tools and the staleness flag read
+/// the one list the same way.
+/// </summary>
+public static class ReviewRepos
+{
+    /// <summary>The folders a stored list names, in its order; empty on a project of one.</summary>
+    public static IReadOnlyList<string> Parse(string? repos) =>
+        string.IsNullOrWhiteSpace(repos)
+            ? Array.Empty<string>()
+            : repos.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>The stored form of <paramref name="dirs"/>, or null when there are none.</summary>
+    public static string? Format(IEnumerable<string> dirs)
+    {
+        var list = dirs.Where(d => !string.IsNullOrWhiteSpace(d)).Select(d => d.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        return list.Count == 0 ? null : string.Join(", ", list);
+    }
+
+    /// <summary>The folder as the review stores it when <paramref name="dir"/> is one of its repos, ignoring case; else null.</summary>
+    public static string? Find(ReviewTarget? target, string? dir) =>
+        string.IsNullOrWhiteSpace(dir)
+            ? null
+            : Parse(target?.Repos).FirstOrDefault(r => string.Equals(r, dir.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// <paramref name="repo"/>'s commit in <paramref name="commits"/> (<see cref="ReviewTarget.ReviewedAtSha"/>
+    /// or <see cref="ReviewTarget.HeadSha"/>), or the whole value when no repo is named - a comment on
+    /// the change as a whole is about every repo of it, and goes stale when any of them moves. A value
+    /// written before a review knew all its repos is one bare sha, and is that one repo's.
+    /// </summary>
+    public static string? HeadOf(string? commits, string? repo)
+    {
+        if (string.IsNullOrWhiteSpace(commits) || string.IsNullOrWhiteSpace(repo)) return commits;
+        var heads = QaCommits.Parse(commits);
+        if (heads.Count == 1 && heads[0].Dir.Length == 0) return heads[0].Sha;
+        var hit = heads.FirstOrDefault(h => string.Equals(h.Dir, repo.Trim(), StringComparison.OrdinalIgnoreCase));
+        return hit.Sha;
+    }
 }

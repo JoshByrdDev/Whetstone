@@ -199,7 +199,7 @@ public class TicketService
         var review = await _db.ReviewComments.AsNoTracking().Where(c => ids.Contains(c.TicketId))
             .Select(c => new ReviewComment { Id = c.Id, TicketId = c.TicketId, Status = c.Status }).ToListAsync();
         var targets = await _db.ReviewTargets.AsNoTracking().Where(r => ids.Contains(r.TicketId))
-            .Select(r => new ReviewTarget { TicketId = r.TicketId, SubmittedAt = r.SubmittedAt, SourceBranch = r.SourceBranch, Repo = r.Repo })
+            .Select(r => new ReviewTarget { TicketId = r.TicketId, SubmittedAt = r.SubmittedAt, SourceBranch = r.SourceBranch, Repos = r.Repos })
             .ToDictionaryAsync(r => r.TicketId);
         // Notes are counted where they are kept. Which authors leave a note that wants an answer is
         // HandoffRequirements' rule, applied to the counts rather than said again here in SQL.
@@ -2510,6 +2510,71 @@ public class TicketService
     }
 
     /// <summary>
+    /// What a pass on a project of several repos checked out: their branch's commit in each repo it
+    /// is in (<c>Resolve-ReviewWorkspace</c>). Recorded by the worker before the agent starts, so the
+    /// repos under review and the commits every comment is anchored to are the board's from the
+    /// first tool call - a run is not asked to assemble <c>dir@sha</c> pairs itself. The set
+    /// replaces the last one: a repo the author has since opened a pull request in joins the review.
+    /// </summary>
+    public async Task<ReviewTarget?> SetReviewHeadsAsync(int ticketId, IReadOnlyList<(string Dir, string Sha)> heads)
+    {
+        var r = await GetReviewTargetAsync(ticketId);
+        if (r is null) return null;
+        var kept = heads.Where(h => !string.IsNullOrWhiteSpace(h.Dir) && !string.IsNullOrWhiteSpace(h.Sha))
+            .Select(h => (h.Dir.Trim(), h.Sha.Trim())).ToList();
+        if (kept.Count == 0) return r;
+        r.Repos = ReviewRepos.Format(kept.Select(h => h.Item1));
+        r.ReviewedAtSha = QaCommits.Format(kept);
+        r.HeadSha = r.ReviewedAtSha;
+        r.UpdatedAt = DateTime.UtcNow;
+        await _db.SaveChangesAsync();
+        return r;
+    }
+
+    /// <summary>
+    /// Which repo of a review a comment on <paramref name="filePath"/> is about, and the path
+    /// relative to it - or the refusal. On a project of one there is no repo and the path is only
+    /// tidied (<see cref="ReviewFilePath"/>). On a review of several the repo is the one named, else
+    /// the one the path starts with (a workspace names files that way), else the only one under
+    /// review. A file in a review of several that says neither is refused rather than guessed: the
+    /// comment is pasted into one repo's pull request, and the wrong one names nothing. A comment
+    /// with no file is about the change as a whole and belongs to no repo.
+    /// </summary>
+    public static string? ReviewCommentRepoError(ReviewTarget? target, string? repo, string? filePath,
+        out string? commentRepo, out string? path)
+    {
+        commentRepo = null;
+        path = null;
+        var repos = ReviewRepos.Parse(target?.Repos);
+        var named = repo?.Trim() ?? "";
+        if (repos.Count == 0)
+        {
+            path = ReviewFilePath(filePath, null);
+            return named.Length == 0 ? null : $"This review is of one repo, so name no repo ('{named}').";
+        }
+
+        var list = string.Join(", ", repos);
+        if (named.Length > 0)
+        {
+            commentRepo = ReviewRepos.Find(target, named);
+            if (commentRepo is null)
+                return $"'{named}' is not under review here. The repos under review are {list}.";
+        }
+        else if (!string.IsNullOrWhiteSpace(filePath))
+        {
+            var tidy = filePath.Trim().Replace('\\', '/');
+            commentRepo = repos.FirstOrDefault(r => tidy.StartsWith(r + "/", StringComparison.OrdinalIgnoreCase))
+                ?? (repos.Count == 1 ? repos[0] : null);
+            if (commentRepo is null)
+                return $"This review is of {list}: say which one '{tidy}' is in - pass repo, or start the path with "
+                     + "the repo's folder. The comment goes into that repo's pull request.";
+        }
+
+        path = ReviewFilePath(filePath, commentRepo);
+        return null;
+    }
+
+    /// <summary>
     /// What this pass concluded about the branch as a whole. Stamped with its own time so a verdict
     /// left over from before the author's last push stops counting at the hand-off.
     /// </summary>
@@ -2542,16 +2607,24 @@ public class TicketService
 
     public async Task<ReviewComment?> AddReviewCommentAsync(int ticketId, string body,
         ReviewSeverity severity, AuthorKind author, string? filePath = null, int? line = null,
-        DiffSide side = DiffSide.Head, int? qaItemId = null, int? qaShotOrder = null, string? anchorSha = null)
+        DiffSide side = DiffSide.Head, int? qaItemId = null, int? qaShotOrder = null, string? anchorSha = null,
+        string? repo = null)
     {
         var t = await _db.Tickets.FindAsync(ticketId);
         if (t is null) return null;
 
-        // Anchored to what the run says it read, falling back to what the target records. A comment
-        // with no anchor at all reads as "never stale", which is the wrong way to be wrong - so the
-        // fallback matters more than it looks.
+        // Anchored to what the run says it read, falling back to what the target records - its own
+        // repo's commit on a review of several. A comment with no anchor at all reads as "never
+        // stale", which is the wrong way to be wrong - so the fallback matters more than it looks.
         var target = await GetReviewTargetAsync(ticketId);
-        var anchor = string.IsNullOrWhiteSpace(anchorSha) ? target?.ReviewedAtSha : anchorSha.Trim();
+        // A caller that has not checked (a person's own comment) gets the best reading rather than a
+        // refusal: the repo the path names, or none.
+        if (ReviewCommentRepoError(target, repo, filePath, out var commentRepo, out var path) is not null)
+        {
+            commentRepo = ReviewRepos.Find(target, repo);
+            path = ReviewFilePath(filePath, commentRepo);
+        }
+        var anchor = string.IsNullOrWhiteSpace(anchorSha) ? ReviewRepos.HeadOf(target?.ReviewedAtSha, commentRepo) : anchorSha.Trim();
 
         var maxOrder = await _db.ReviewComments.Where(c => c.TicketId == ticketId)
             .Select(c => (int?)c.Order).MaxAsync() ?? -1;
@@ -2562,7 +2635,8 @@ public class TicketService
             Body = body.Trim(),
             Severity = severity,
             Author = author,
-            FilePath = ReviewFilePath(filePath, target?.Repo),
+            FilePath = path,
+            Repo = commentRepo,
             Line = line,
             Side = side,
             QaItemId = qaItemId,

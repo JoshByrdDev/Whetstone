@@ -272,7 +272,7 @@ function Resolve-Workspace {
     param(
         [object[]]$Members, [string]$WorktreeRoot, [string]$Skill, [string]$TicketId,
         [string]$RecordedBranch, [string]$IssueBranchToken, [string]$BranchPrefix, [string]$BoardBranch,
-        [string]$ReviewBranch, [string]$ReviewRepo, [bool]$MergeLocally, [bool]$OnBase,
+        [string]$ReviewBranch, [string[]]$ReviewRepos = @(), [bool]$MergeLocally, [bool]$OnBase,
         [double]$SetupTimeoutMinutes = $(if ($WorktreeSetupTimeoutMinutes) { $WorktreeSetupTimeoutMinutes } else { 60 })
     )
 
@@ -313,7 +313,7 @@ function Resolve-Workspace {
 
     if ($ReviewBranch) {
         return Resolve-ReviewWorkspace -Members $all -WorktreeRoot $WorktreeRoot -ReviewBranch $ReviewBranch `
-            -ReviewRepo $ReviewRepo -SetupTimeoutMinutes $SetupTimeoutMinutes
+            -ReviewRepos $ReviewRepos -SetupTimeoutMinutes $SetupTimeoutMinutes
     }
 
     $writable = @($all | Where-Object { -not $_.readOnly })
@@ -378,32 +378,47 @@ function Resolve-Workspace {
               stashes = $stashes.ToArray(); stoppeds = $stoppeds.ToArray() }
 }
 
-# A peer review's workspace on a project of several repos. A pull request lives in one repo, so the
-# review names it ($ReviewRepo): that repo is checked out DETACHED at their branch, exactly as the
-# one repo of a project of one is (Resolve-Worktree's review track), and every other repo detached
-# at its base, there to be read as the code their change has to work against. Nothing in the
-# workspace is on a branch, so there is nothing in it to commit onto.
+# A peer review's workspace on a project of several repos. One change is often a pull request in
+# each of two repos - the API and the screen that calls it - and reviewing one with the other at its
+# base judges half a change against code that will not ship beside it. So every writable repo where
+# origin/<their branch> has commits of its own is under review, checked out DETACHED at their
+# branch exactly as the one repo of a project of one is (Resolve-Worktree's review track), together
+# with any the review names ($ReviewRepos). Every other repo is detached at its base, there to be
+# read as the code their change has to work against. Nothing in the workspace is on a branch, so
+# there is nothing in it to commit onto. Found again each pass, so a pull request the author opens
+# in a second repo later joins the review. The board applies the same rule when the ticket is
+# filed (TicketGitService.ReviewReposOnOriginAsync); the two must agree.
 #
-# The folder is named after the repo and the branch, not the ticket, and is reused across passes -
+# The folder is named after the branch, not the ticket or a repo, and is reused across passes -
 # setting a workspace up is what costs, and a branch reviewed three times should pay for it once.
 # Every repo is checked out again each pass: theirs to what origin has now, the rest to their base.
-# Returns what Resolve-Workspace does; the member under review carries underReview = $true.
+# Returns what Resolve-Workspace does, plus heads (@{ dir; sha } per repo under review, in config
+# order); each member under review carries underReview = $true.
 function Resolve-ReviewWorkspace {
     param(
-        [object[]]$Members, [string]$WorktreeRoot, [string]$ReviewBranch, [string]$ReviewRepo,
+        [object[]]$Members, [string]$WorktreeRoot, [string]$ReviewBranch, [string[]]$ReviewRepos = @(),
         [double]$SetupTimeoutMinutes = $(if ($WorktreeSetupTimeoutMinutes) { $WorktreeSetupTimeoutMinutes } else { 60 })
     )
 
     $all = @($Members)
     $writable = (@($all | Where-Object { -not $_.readOnly } | ForEach-Object { $_.dir })) -join ', '
-    if (-not $ReviewRepo) {
-        return @{ ok = $false; reason = "this review does not say which repo '$ReviewBranch' is in, and on a project of several it has to ($writable)" }
+    $named = @($ReviewRepos | Where-Object { "$_".Trim() } | ForEach-Object { "$_".Trim() })
+    foreach ($n in $named) {
+        $m = @($all | Where-Object { $_.dir -eq $n }) | Select-Object -First 1
+        if (-not $m) { return @{ ok = $false; reason = "this review names the repo '$n', which is not one of this project's ($writable)" } }
+        if ($m.readOnly) { return @{ ok = $false; reason = "this review names '$n', which this project keeps read-only: there is no pull request in it to review" } }
     }
-    $under = @($all | Where-Object { $_.dir -eq $ReviewRepo }) | Select-Object -First 1
-    if (-not $under) { return @{ ok = $false; reason = "this review names the repo '$ReviewRepo', which is not one of this project's ($writable)" } }
-    if ($under.readOnly) { return @{ ok = $false; reason = "this review names '$ReviewRepo', which this project keeps read-only: there is no pull request in it to review" } }
 
-    $workspace = Join-Path $WorktreeRoot (Get-WorktreeDirName "review-$($under.dir)-$ReviewBranch")
+    # Origin was fetched by the caller (Resolve-Workspace), so this reads what was pushed a moment ago.
+    $underDirs = @(foreach ($m in @($all | Where-Object { -not $_.readOnly })) {
+        if ($named -contains $m.dir) { $m.dir; continue }
+        if (Test-ReviewBranchHasWork -RepoDir $m.hub -Branch $ReviewBranch -BaseBranch $m.baseBranch) { $m.dir }
+    })
+    if ($underDirs.Count -eq 0) {
+        return @{ ok = $false; reason = "branch '$ReviewBranch' was not found on origin with commits of its own in any of this project's repos ($writable) - it may have been renamed, merged or deleted" }
+    }
+
+    $workspace = Join-Path $WorktreeRoot (Get-WorktreeDirName "review-$ReviewBranch")
     if (Test-Path $workspace -PathType Leaf) { return @{ ok = $false; reason = "'$workspace' is a file where this review's workspace belongs; move or remove it by hand" } }
     if (-not (Test-Path $workspace)) { New-Item -ItemType Directory -Path $workspace -Force | Out-Null }
 
@@ -411,15 +426,19 @@ function Resolve-ReviewWorkspace {
     $pending = New-Object System.Collections.Generic.List[object]
     $anyCreated = $false
     $sha = $null
+    $heads = New-Object System.Collections.Generic.List[object]
     foreach ($m in $all) {
         $expected = Join-Path $workspace $m.dir
-        $isUnder = $m.dir -eq $under.dir
+        $isUnder = $underDirs -contains $m.dir
         if ($isUnder) {
             $r = Resolve-Worktree -RepoDir $m.hub -WorktreeRoot $workspace -WorktreeName $m.dir -Skill '' -TicketId '' `
                 -BaseBranch $m.baseBranch -CopyFiles @($m.copy) -Setup @($m.setup) -ReviewBranch $ReviewBranch `
                 -MergeLocally $false -NoSetup
             if ($r.ok -and $r.deferred) { $r = @{ ok = $false; reason = "'$($m.hub)' is not a git repo" } }
-            if ($r.ok) { $sha = $r.sha }
+            if ($r.ok) {
+                if (-not $sha) { $sha = $r.sha }
+                [void]$heads.Add(@{ dir = $m.dir; sha = $r.sha })
+            }
         }
         else {
             $r = Resolve-ReadOnlyWorktree -RepoDir $m.hub -Path $expected -BaseBranch $m.baseBranch
@@ -447,7 +466,27 @@ function Resolve-ReviewWorkspace {
         }
     }
 
-    return @{ ok = $true; path = $workspace; branch = $ReviewBranch; sha = $sha; members = $out.ToArray(); created = $anyCreated }
+    return @{ ok = $true; path = $workspace; branch = $ReviewBranch; sha = $sha; members = $out.ToArray(); created = $anyCreated
+              heads = $heads.ToArray() }
+}
+
+# Whether someone else's branch is in this repo for a review to read: on origin, with commits its
+# base ref does not have. A branch with nothing of its own is the author having made it everywhere
+# and changed one repo, and is not a pull request to review. A base that cannot be found leaves the
+# count unknowable, and the branch is there, so it counts. The board's twin is
+# TicketGitService.ReviewReposOnOriginAsync.
+function Test-ReviewBranchHasWork {
+    param([string]$RepoDir, [string]$Branch, [string]$BaseBranch)
+
+    $ErrorActionPreference = 'Continue'
+    if (-not (Test-Path (Join-Path $RepoDir '.git'))) { return $false }
+    $tip = "refs/remotes/origin/$Branch"
+    git -C $RepoDir rev-parse --verify --quiet "$tip^{commit}" *> $null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $baseRef = Resolve-BaseRef -RepoDir $RepoDir -BaseBranch $BaseBranch -MergeLocally $false
+    if (-not $baseRef) { return $true }
+    $ahead = "$(git -C $RepoDir rev-list --count "$baseRef..$tip" 2>$null)".Trim()
+    return ($ahead -as [int]) -gt 0
 }
 
 # Copy what a project keeps for its workspace's root (data/projects/<key>/workspace/) into the
@@ -486,18 +525,26 @@ function Format-ReposNote {
     $lines = New-Object System.Collections.Generic.List[string]
     [void]$lines.Add('')
 
-    # A peer review's workspace (Resolve-ReviewWorkspace): one repo at their branch, the rest at
-    # their bases, and nothing on a branch of ours to commit to.
-    $under = @(@($Members) | Where-Object { $_.underReview }) | Select-Object -First 1
-    if ($under) {
+    # A peer review's workspace (Resolve-ReviewWorkspace): every repo their branch is in at their
+    # branch, the rest at their bases, and nothing on a branch of ours to commit to.
+    $under = @(@($Members) | Where-Object { $_.underReview })
+    if ($under.Count -gt 0) {
         [void]$lines.Add("- **Repos:** this working directory is a workspace of several git repos, each its own repo, and every one of them is checked out detached:")
         foreach ($m in @($Members)) {
             $ref = if ($m.path) { Resolve-BaseRef -RepoDir $m.path -BaseBranch $m.baseBranch -MergeLocally $MergeLocally } else { $null }
             if (-not $ref) { $ref = $m.baseBranch }
-            if ($m.underReview) { [void]$lines.Add("  - ``$($m.dir)`` - **under review**: their branch ``$Branch``, base ref ``$ref``. This is the repo the pull request is in.") }
+            $at = if ($m.path) { "$(git -C $m.path rev-parse HEAD 2>$null)".Trim() } else { '' }
+            $atNote = if ($at) { " at ``$at``" } else { '' }
+            if ($m.underReview) { [void]$lines.Add("  - ``$($m.dir)`` - **under review**: their branch ``$Branch``$atNote, base ref ``$ref``. Its pull request is in this repo.") }
             else { [void]$lines.Add("  - ``$($m.dir)`` - at its base ``$ref``, here to be read as the code their change has to work with.") }
         }
-        [void]$lines.Add("  The workspace root is not a repo: run git inside one (``git -C <repo> ...``), never at the root. Only ``$($under.dir)`` is under review - wherever a skill says ``<base-ref>``, it means that repo's base ref from this list. Change nothing in any of them. Every file path you give ``add_review_comment`` is relative to ``$($under.dir)``, where the pull request is.")
+        $dirs = (@($under | ForEach-Object { "``$($_.dir)``" })) -join ' and '
+        if ($under.Count -gt 1) {
+            [void]$lines.Add("  The workspace root is not a repo: run git inside one (``git -C <repo> ...``), never at the root. $dirs are under review TOGETHER: one change, a pull request in each. Review them as one - a call from one repo into the other is judged against the other's branch, never its base, and the acceptance criteria are met or not by the two together. Wherever a skill says ``<base-ref>``, it means each repo's own base ref from this list. Change nothing in any of them. The commits above are already recorded as the ones this pass read - do not call ``set_reviewed_commit``. Every file path you give ``add_review_comment`` starts with its repo's folder (``$($under[0].dir)/src/...``): each comment goes into that repo's pull request.")
+        }
+        else {
+            [void]$lines.Add("  The workspace root is not a repo: run git inside one (``git -C <repo> ...``), never at the root. Only $dirs is under review - wherever a skill says ``<base-ref>``, it means that repo's base ref from this list. Change nothing in any of them. The commit above is already recorded as the one this pass read - do not call ``set_reviewed_commit``. Every file path you give ``add_review_comment`` is relative to ``$($under[0].dir)``, where the pull request is.")
+        }
         return ($lines -join "`n")
     }
 

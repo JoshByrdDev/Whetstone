@@ -37,10 +37,16 @@ public static class ReviewMarkdown
         _ => v.ToString(),
     };
 
-    public static string Compose(Ticket t, string? effectiveTitle = null)
+    /// <summary>
+    /// The paste. On a review of several repos, <paramref name="repo"/> makes it the one for that
+    /// repo's pull request - its own comments, the ones about the whole change, and its commit -
+    /// and without it every comment is listed, each location led by its repo.
+    /// </summary>
+    public static string Compose(Ticket t, string? effectiveTitle = null, string? repo = null)
     {
         var sb = new StringBuilder();
         var target = t.ReviewTarget;
+        var several = ReviewRepos.Parse(target?.Repos).Count > 1;
 
         var title = effectiveTitle?.Trim();
         if (string.IsNullOrWhiteSpace(title)) title = t.Title?.Trim();
@@ -64,8 +70,12 @@ public static class ReviewMarkdown
         // and re-surfacing one here would undo that decision at the last possible moment.
         var live = t.ReviewComments
             .Where(c => c.Status != ReviewCommentStatus.Dismissed)
+            .Where(c => repo is null || c.Repo is null || string.Equals(c.Repo, repo, StringComparison.OrdinalIgnoreCase))
             .OrderBy(c => c.Order).ThenBy(c => c.Id)
             .ToList();
+        // Only the unfiltered paste of a review of several names each comment's repo: in one repo's
+        // own pull request a path that starts with its folder names nothing.
+        var leadWithRepo = several && repo is null;
 
         foreach (var (severity, heading) in Sections)
         {
@@ -76,7 +86,7 @@ public static class ReviewMarkdown
             sb.AppendLine();
             foreach (var c in group)
             {
-                var where = Where(c);
+                var where = Where(c, leadWithRepo);
                 // The location leads and the body follows on the same bullet, so a long review still
                 // scans as a list of places rather than a list of paragraphs.
                 sb.AppendLine(where is null ? $"- {Inline(c.Body)}" : $"- **{where}** — {Inline(c.Body)}");
@@ -91,18 +101,29 @@ public static class ReviewMarkdown
 
         // What was actually read. Without it the author has to guess whether this describes the
         // commit they are looking at, and a review of a superseded commit is worse than none.
-        if (target?.ReviewedAtSha is { Length: > 0 } sha)
+        if (target?.ReviewedAtSha is { Length: > 0 } reviewed)
         {
             sb.AppendLine("---");
             sb.AppendLine();
-            var shortSha = sha.Length > 12 ? sha[..12] : sha;
-            sb.AppendLine($"*Reviewed at `{shortSha}`"
+            var heads = QaCommits.Parse(reviewed);
+            if (repo is not null && ReviewRepos.HeadOf(reviewed, repo) is { Length: > 0 } own)
+                heads = new[] { ("", own) };
+            var at = string.Join(", ", heads.Select(h =>
+                h.Dir.Length == 0 ? $"`{Short12(h.Sha)}`" : $"`{Short12(h.Sha)}` in {h.Dir}"));
+            sb.AppendLine($"*Reviewed at {at}"
                         + (string.IsNullOrWhiteSpace(target.SourceBranch) ? "" : $" on `{target.SourceBranch}`")
                         + ".*");
+            // The other half of the change, said in each repo's paste: its author sees the review
+            // read both, and a reader of one pull request learns there is another.
+            var others = ReviewRepos.Parse(target.Repos).Where(r => repo is not null && !string.Equals(r, repo, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (others.Count > 0)
+                sb.AppendLine().AppendLine($"*Reviewed together with the same branch in {string.Join(", ", others)}.*");
         }
 
         return sb.ToString().TrimEnd() + "\n";
     }
+
+    private static string Short12(string sha) => sha.Length > 12 ? sha[..12] : sha;
 
     /// <summary>
     /// What the review actually exercised. A list of assertions that were driven and what each one
@@ -134,10 +155,11 @@ public static class ReviewMarkdown
     }
 
     /// <summary>`path/to/File.cs:42`, `path/to/File.cs`, or null for a comment about the whole change.</summary>
-    private static string? Where(ReviewComment c)
+    private static string? Where(ReviewComment c, bool leadWithRepo = false)
     {
         if (string.IsNullOrWhiteSpace(c.FilePath)) return null;
-        return c.Line is { } line ? $"`{c.FilePath}:{line}`" : $"`{c.FilePath}`";
+        var path = leadWithRepo && !string.IsNullOrWhiteSpace(c.Repo) ? $"{c.Repo}/{c.FilePath}" : c.FilePath;
+        return c.Line is { } line ? $"`{path}:{line}`" : $"`{path}`";
     }
 
     /// <summary>

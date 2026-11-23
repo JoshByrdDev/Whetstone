@@ -50,8 +50,8 @@ export interface ReviewTarget {
   prId?: string | null;
   prUrl?: string | null;
   sourceBranch: string;
-  // On a project of several repos, the one the branch (and so the pull request) is in.
-  repo?: string | null;
+  // On a project of several repos, the ones the branch (and so a pull request each) is in, in config order.
+  repos?: string[] | null;
   targetBranch?: string | null;
   prAuthor?: string | null;
   reviewedAtSha?: string | null;
@@ -82,6 +82,8 @@ export interface ReviewComment {
   createdAt: string;
   // The file this points at may have moved under it — kept and flagged, never dropped.
   stale: boolean;
+  // On a review of several repos, the one filePath is in (whose pull request it goes into).
+  repo?: string | null;
 }
 
 /**
@@ -275,8 +277,8 @@ export interface TicketSummary {
   // review ticket owns none, and merging the two would have every reader of `branch` treat someone
   // else's work as ours.
   reviewBranch?: string | null;
-  // The repo that branch is in, on a project of several repos; null on a project of one.
-  reviewRepo?: string | null;
+  // The repos that branch is in, on a project of several repos; null on a project of one.
+  reviewRepos?: string[] | null;
   // A bug fix: blamed back to its cause when it lands (docs/bugs-and-experiments-plan.md).
   isBug?: boolean;
   // Why it is Done without its work, when it is: not a bug, already fixed, a duplicate, not needed.

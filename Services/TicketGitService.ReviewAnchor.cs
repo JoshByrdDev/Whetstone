@@ -50,6 +50,43 @@ public partial class TicketGitService
             : null;
     }
 
+    /// <summary>
+    /// The writable repos of a project of several where <paramref name="branch"/> - someone else's,
+    /// under peer review - is on origin with commits its base does not have, in config order: the
+    /// repos a review of it is of (<see cref="Api.TicketEndpoints.ReviewReposError"/>). The same rule
+    /// as <c>Resolve-ReviewWorkspace</c> applies each pass. Fetches that one branch first, so a
+    /// branch pushed a minute ago is found. Empty on a project of one, and wherever git cannot say.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> ReviewReposOnOriginAsync(string projectKey, string branch,
+        CancellationToken ct = default)
+    {
+        var cfg = _registry.GetProjectConfig(projectKey);
+        var name = branch?.Trim() ?? "";
+        if (!cfg.IsMultiRepo || !IsBranchName(name)) return Array.Empty<string>();
+
+        var found = new List<string>();
+        foreach (var target in TargetsOf(cfg).Where(t => !t.ReadOnly))
+        {
+            try
+            {
+                if (!IsGitRepo(target.Path)) continue;
+                var tip = $"refs/remotes/origin/{name}";
+                if (await HasOriginAsync(target.Path, ct))
+                    await GitAsync(target.Path, ct, TimeSpan.FromSeconds(60), "fetch", "origin", name);
+                if (!await HasRefAsync(target.Path, tip, ct)) continue;
+                var baseRef = await BaseRefAsync(target.Path, cfg, target.BaseBranch, ct);
+                // A base that cannot be found leaves the branch's own commits unknowable; the branch is
+                // there, so it is reviewed rather than silently left out.
+                if (baseRef is null || (await CountAsync(target.Path, baseRef, tip, ct)).Right > 0) found.Add(target.Dir);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Could not look for {Branch} in {Repo} of {Project}", name, target.Dir, projectKey);
+            }
+        }
+        return found;
+    }
+
     /// <summary>Lines in a file's text as an editor numbers them: a final line without a newline still counts.</summary>
     public static int LineCount(string text) =>
         text.Length == 0 ? 0 : text.Count(c => c == '\n') + (text[^1] == '\n' ? 0 : 1);

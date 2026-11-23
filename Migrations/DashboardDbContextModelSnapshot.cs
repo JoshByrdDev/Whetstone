@@ -2349,7 +2349,7 @@ namespace Whetstone.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("AnchorSha")
-                        .HasMaxLength(64)
+                        .HasMaxLength(1024)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Author")
@@ -2383,6 +2383,10 @@ namespace Whetstone.Migrations
 
                     b.Property<int?>("QaShotOrder")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("Repo")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("Severity")
                         .IsRequired()
@@ -2424,7 +2428,7 @@ namespace Whetstone.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<string>("HeadSha")
-                        .HasMaxLength(64)
+                        .HasMaxLength(1024)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("PrAuthor")
@@ -2439,12 +2443,12 @@ namespace Whetstone.Migrations
                         .HasMaxLength(1024)
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("Repo")
-                        .HasMaxLength(128)
+                    b.Property<string>("Repos")
+                        .HasMaxLength(1024)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("ReviewedAtSha")
-                        .HasMaxLength(64)
+                        .HasMaxLength(1024)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("SourceBranch")

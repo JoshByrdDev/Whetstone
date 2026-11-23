@@ -21,7 +21,7 @@ import { deepen } from './orbit';
  * the way the agent also holds this branch" and "no, you have uncommitted work" — both are a
  * sentence, and neither is worth a modal.
  */
-export function TicketGitActions({ ticketId, branch, size = 'card', track = 'Delivery', repoType = 'git', merge = false, repos, reviewRepo }: {
+export function TicketGitActions({ ticketId, branch, size = 'card', track = 'Delivery', repoType = 'git', merge = false, repos, reviewRepos }: {
   ticketId: number;
   branch?: string | null;
   /** "row" is the compact in-flight row; "card" is the expanded waiting-on-you card. */
@@ -52,11 +52,11 @@ export function TicketGitActions({ ticketId, branch, size = 'card', track = 'Del
    */
   repos?: ProjectRepo[] | null;
   /**
-   * On a review ticket of a project of several repos, the one their branch is in. Checkout puts
-   * that repo alone on it - the others do not have it - and there is no count of repos changed,
+   * On a review ticket of a project of several repos, the ones their branch is in. Checkout puts
+   * those alone on it - the others do not have it - and there is no count of repos changed,
    * because a review changes none.
    */
-  reviewRepo?: string | null;
+  reviewRepos?: string[] | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<CheckoutResult | null>(null);
@@ -65,14 +65,18 @@ export function TicketGitActions({ ticketId, branch, size = 'card', track = 'Del
   const [prOpen, setPrOpen] = useState(false);
   const [touch, setTouch] = useState<RepoTouch[] | null>(null);
   const anchor = useRef<HTMLDivElement>(null);
-  const several = !!repos && repos.length > 0 && !reviewRepo;
+  const reviewing = !!reviewRepos && reviewRepos.length > 0;
+  // A delivery ticket of several repos counts what it changed; a review changes nothing to count.
+  const counting = !!repos && repos.length > 0 && !reviewing;
+  const several = counting || (reviewing && reviewRepos!.length > 1);
+  const checkoutDirs = reviewing ? reviewRepos! : (repos ?? []).filter(x => !x.readOnly).map(x => x.dir);
 
   // Local reads, once per ticket and again when its dialog closes - not on every board poll, which
   // would be every repo's git, for every ticket of the project, every few seconds.
   const readTouch = useCallback(() => {
-    if (!several || !branch) return;
+    if (!counting || !branch) return;
     getTicketRepos(ticketId).then(setTouch).catch(() => setTouch(null));
-  }, [several, branch, ticketId]);
+  }, [counting, branch, ticketId]);
   useEffect(() => { readTouch(); }, [readTouch]);
 
   if (!branch) return null;
@@ -87,13 +91,13 @@ export function TicketGitActions({ ticketId, branch, size = 'card', track = 'Del
       if (several) {
         // One repo after another, each its own refusal: uncommitted work in one stops only that one.
         const out: RepoCheckout[] = [];
-        for (const r of repos!.filter(x => !x.readOnly)) {
-          try { out.push({ dir: r.dir, result: await checkoutTicket(ticketId, r.dir) }); }
-          catch (err) { out.push({ dir: r.dir, failure: err instanceof Error ? err.message : 'Checkout failed.' }); }
+        for (const dir of checkoutDirs) {
+          try { out.push({ dir, result: await checkoutTicket(ticketId, dir) }); }
+          catch (err) { out.push({ dir, failure: err instanceof Error ? err.message : 'Checkout failed.' }); }
         }
         setEach(out);
       }
-      else setResult(await checkoutTicket(ticketId, reviewRepo ?? undefined));
+      else setResult(await checkoutTicket(ticketId, reviewing ? reviewRepos![0] : undefined));
     } catch (err) {
       setFailure(err instanceof Error ? err.message : 'Checkout failed.');
     } finally {
@@ -106,7 +110,7 @@ export function TicketGitActions({ ticketId, branch, size = 'card', track = 'Del
 
   return (
     <div ref={anchor} className="flex items-center gap-0.5 relative">
-      {several && touch && (
+      {counting && touch && (
         <span
           className="px-1 text-[10px] font-mono text-gray-500 whitespace-nowrap"
           title={touch.map(t => t.readOnly ? `${t.dir}: read-only`
@@ -119,7 +123,7 @@ export function TicketGitActions({ ticketId, branch, size = 'card', track = 'Del
         <button
           onClick={checkout}
           disabled={busy}
-          title={`Check out ${branch} in your own ${reviewRepo ? `${reviewRepo} ` : ''}repo`}
+          title={`Check out ${branch} in your own ${reviewing ? `${reviewRepos!.join(' and ')} ` : ''}repo${reviewing && reviewRepos!.length > 1 ? 's' : ''}`}
           className={`${pad} rounded text-gray-500 hover:text-sky-300 hover:bg-gray-700 disabled:opacity-40 transition-colors`}
         >
           <BranchIcon size={icon} spin={busy} />
@@ -148,7 +152,7 @@ export function TicketGitActions({ ticketId, branch, size = 'card', track = 'Del
 
       {prOpen && (tfvc
         ? <CheckinModal ticketId={ticketId} onClose={() => setPrOpen(false)} />
-        : several
+        : counting
           ? <MultiRepoPrModal ticketId={ticketId} onClose={() => { setPrOpen(false); readTouch(); }} />
           : <PrModal ticketId={ticketId} onClose={() => setPrOpen(false)} />)}
     </div>

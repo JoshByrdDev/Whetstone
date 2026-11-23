@@ -98,14 +98,15 @@ export function CreateTicketModal({
   const discovering = track === 'Discovery';
   const delivering = !reviewing && !discovering;
 
-  // On a project of several repos a pull request is in one of them, so the review names it. Only
-  // the writable ones are offered: nothing is delivered from a read-only repo, so no PR is in one.
+  // On a project of several repos the board finds every repo their branch has work in and reviews
+  // them together; naming one only makes sure it is included (a branch not pushed there yet, say).
+  // Only the writable ones are offered: nothing is delivered from a read-only repo, so no PR is in one.
   const reviewRepos = useMemo(
     () => (projects.find(p => p.key === projectKey)?.repos ?? []).filter(r => !r.readOnly).map(r => r.dir),
     [projects, projectKey]);
   const [reviewRepo, setReviewRepo] = useState('');
   useEffect(() => {
-    if (!reviewRepos.includes(reviewRepo)) setReviewRepo(reviewRepos.length === 1 ? reviewRepos[0] : '');
+    if (!reviewRepos.includes(reviewRepo)) setReviewRepo('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reviewRepos]);
 
@@ -265,7 +266,6 @@ export function CreateTicketModal({
 
   async function submit() {
     if (reviewing && !sourceBranch.trim()) { setError('Which branch are you reviewing?'); return; }
-    if (reviewing && reviewRepos.length > 0 && !reviewRepo) { setError('Which repo is their branch in?'); return; }
     // A review ticket names itself after the branch when nothing better is given, so the title is
     // only ever required on a standalone delivery ticket.
     if (!linked && !reviewing && !title.trim()) { setError('Title is required (or link an issue key).'); return; }
@@ -298,7 +298,7 @@ export function CreateTicketModal({
           targetBranch: targetBranch.trim() || undefined,
           prUrl: prUrl.trim() || undefined,
           prAuthor: prAuthor.trim() || undefined,
-          repo: reviewRepos.length > 0 ? reviewRepo : undefined,
+          repo: reviewRepos.length > 0 && reviewRepo ? reviewRepo : undefined,
         } : {}),
       };
       const t = await createTicket(linked
@@ -363,7 +363,7 @@ export function CreateTicketModal({
             {reviewRepos.length > 0 && (
               <Labeled label="In repo">
                 <select value={reviewRepo} onChange={e => setReviewRepo(e.target.value)} className={inputCls}>
-                  {reviewRepos.length > 1 && <option value="">the repo their pull request is in…</option>}
+                  <option value="">every repo their branch is in (found on origin)</option>
                   {reviewRepos.map(d => <option key={d} value={d}>{d}</option>)}
                 </select>
               </Labeled>

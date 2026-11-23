@@ -2490,8 +2490,11 @@ $readsOnly   = $isReview -or $isWalkthrough -or $isDiscovery
 # The branch under review lives on the review target, not on ticket.branch - a review ticket never
 # owns a branch. Empty for a delivery ticket.
 $reviewBranch = "$($Claim.ticket.review.sourceBranch)".Trim()
-# On a project of several repos, the one that branch is in. Empty on a project of one.
-$reviewRepo  = "$($Claim.ticket.review.repo)".Trim()
+# On a project of several repos, the ones that branch is in as the board last knew them
+# (ReviewTarget.Repos). The workspace finds them again; these are only ever added to. Empty on a
+# project of one.
+$reviewRepos = @(@($Claim.ticket.review.repos) | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+$reviewRepo  = $reviewRepos -join ', '
 # The provider, model and effort this phase runs on: its role in agentRoles, named by the skill. A
 # phase can run on a different CLI from the one before it, so everything below that builds, reads
 # or reaps the agent takes its provider from here rather than from one fleet-wide setting.
@@ -2571,7 +2574,7 @@ if ($isReview) {
     $trackRules = @"
 **This ticket is on the REVIEW track. The branch in your working directory belongs to ANOTHER DEVELOPER.**
 
-You are reading ``$reviewBranch``$(if ($reviewRepo) { " in ``$reviewRepo``" }) to give its author feedback. You are not building anything.
+You are reading ``$reviewBranch``$(if ($reviewRepos.Count -gt 0) { " in every repo the **Repos** list below marks under review" }) to give its author feedback. You are not building anything.
 
 - **Change nothing.** Not a file, not a line, not an obvious one-character fix. Everything you would
   have fixed becomes an ``add_review_comment`` instead, addressed to the person who wrote it.
@@ -2820,7 +2823,7 @@ if ($repoDir) {
         Resolve-Workspace -Members $repoMembers -WorktreeRoot "$($Claim.project.worktreeRoot)".Trim() `
             -Skill $skill -TicketId $ticketId -RecordedBranch "$($Claim.ticket.branch)" -BoardBranch "$($Claim.branchName)" `
             -IssueBranchToken "$($Claim.issueBranchToken)" -BranchPrefix $effectivePrefix `
-            -ReviewBranch $(if ($isReview) { $reviewBranch } else { "" }) -ReviewRepo $reviewRepo `
+            -ReviewBranch $(if ($isReview) { $reviewBranch } else { "" }) -ReviewRepos $reviewRepos `
             -MergeLocally $mergeLocally -OnBase ($isWalkthrough -or $isDiscovery)
     } else {
         Resolve-Worktree -RepoDir $repoDir -WorktreeRoot "$($Claim.project.worktreeRoot)".Trim() `
@@ -2903,7 +2906,26 @@ if ($repoDir) {
         }
         elseif ($isReview) {
             if ($multiRepo) {
-                Write-Log "  Review workspace: $workDir ('$($wt.branch)' in $reviewRepo, detached at $($wt.sha); the rest at their bases: $((@($workMembers | Where-Object { -not $_.underReview } | ForEach-Object { $_.dir })) -join ', '))"
+                $headsNote = (@($wt.heads) | ForEach-Object { "$($_.dir)@$("$($_.sha)".Substring(0, [Math]::Min(8, "$($_.sha)".Length)))" }) -join ', '
+                Write-Log "  Review workspace: $workDir ('$($wt.branch)' in $headsNote; the rest at their bases: $((@($workMembers | Where-Object { -not $_.underReview } | ForEach-Object { $_.dir })) -join ', '))"
+                # The repos under review and the commits this pass reads are the board's before the
+                # agent's first comment, which is anchored to its own repo's commit. Without them a
+                # comment would be dated against the last pass, so a run that cannot record them
+                # does not start.
+                $reviewRepo = (@($wt.heads) | ForEach-Object { $_.dir }) -join ', '
+                if (-not (Set-ReviewHeads -TicketId $ticketId -Heads @($wt.heads))) {
+                    $reason = "Workspace setup failed ($skill): could not record the repos under review ($headsNote) with the board"
+                    Write-Log "  $reason - blocking ticket #$ticketId."
+                    Block-Ticket -TicketId $ticketId -Reason $reason
+                    Send-DashboardEvent -Type "error" -TicketId $ticketId -Project $projectKey -Error $reason
+                    $cycleTimer.Stop()
+                    Send-CycleReport -TicketId $ticketId -Project $projectKey -Phase $phase -Skill $skill `
+                        -Resumed ([bool]$Claim.resumed) -Model $phaseModel -StartedAt $cycleStartedAt `
+                        -DurationSeconds $cycleTimer.Elapsed.TotalSeconds -Mutations 0 -Outcome "Error" -Detail $runDetail
+                    Send-LeaseRelease -TicketId $ticketId -Reason "workspace setup failed"
+                    Send-DashboardEvent -Type "cycle_end" -TicketId $ticketId -Project $projectKey
+                    exit 0
+                }
             }
             else { Write-Log "  Review worktree: $workDir (detached at $($wt.sha) on '$($wt.branch)')" }
             # Deliberately NOT Set-TicketBranch. ticket.branch means "the branch this ticket owns",

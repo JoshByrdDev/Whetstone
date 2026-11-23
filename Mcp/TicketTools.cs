@@ -719,11 +719,12 @@ public class TicketTools
         [Description("The local ticket id.")] int ticketId,
         [Description("The comment, as markdown. Say what is wrong and what happens because of it. Address the author, not the ticket - this text is going to be read by the person who wrote the code.")] string body,
         [Description("How much this is claiming. 'Blocking' = this is wrong and must change before merge. 'Question' = the author should answer; may or may not be a defect. 'Nit' = worth saying, not worth blocking on. 'Praise' = worth saying because it is good. Be honest with this: a review that marks everything Blocking is one the human has to re-triage by hand, which is most of the work you are here to save.")] string severity = "Question",
-        [Description("Repo-relative path of the file this is about, e.g. 'backend/Core/Services/PlanService.cs' - relative to the repo under review, where the pull request is, even when your workspace holds several. Omit for a comment about the whole change.")] string? filePath = null,
+        [Description("Path of the file this is about. In a workspace of several repos under review, start it with the repo's folder ('alpha-api/src/Services/PlanService.cs') or pass repo - the comment goes into that repo's pull request; otherwise relative to the repo, e.g. 'backend/Core/Services/PlanService.cs'. Omit for a comment about the whole change.")] string? filePath = null,
         [Description("1-based line number in that file, as the file reads at the commit under review - not a position in the diff. Read the file to find it; a line past the file's end is refused. Omit for a comment about the file as a whole.")] int? line = null,
         [Description("Which side of the diff: 'Head' (the branch as proposed - nearly always this) or 'Base' for a comment about something the change removed.")] string side = "Head",
         [Description("The id of the QA item this came out of, when a drive-test found it. A failing check plus its screenshot is the most useful comment you can leave.")] int? qaItemId = null,
-        [Description("Slot (0-5) of the QA shot that shows this, when one does.")] int? qaShotOrder = null)
+        [Description("Slot (0-5) of the QA shot that shows this, when one does.")] int? qaShotOrder = null,
+        [Description("Only when several repos are under review: the folder of the one the file is in, as your prompt's Repos list names it. Not needed when filePath starts with that folder.")] string? repo = null)
     {
         var t = await svc.GetAsync(ticketId);
         if (t is null) return new { error = $"Ticket {ticketId} not found" };
@@ -742,15 +743,17 @@ public class TicketTools
         if (!Enum.TryParse<DiffSide>(side, ignoreCase: true, out var diffSide))
             return new { error = $"Unknown side '{side}'. Use Head or Base." };
         var reviewTarget = await svc.GetReviewTargetAsync(ticketId);
-        if (await git.ReviewAnchorProblemAsync(t.ProjectKey, reviewTarget?.Repo, reviewTarget?.ReviewedAtSha,
-                TicketService.ReviewFilePath(filePath, reviewTarget?.Repo), line, diffSide) is { } badAnchor)
+        if (TicketService.ReviewCommentRepoError(reviewTarget, repo, filePath, out var commentRepo, out var path) is { } repoError)
+            return new { error = repoError };
+        if (await git.ReviewAnchorProblemAsync(t.ProjectKey, commentRepo, ReviewRepos.HeadOf(reviewTarget?.ReviewedAtSha, commentRepo),
+                path, line, diffSide) is { } badAnchor)
             return new { error = badAnchor };
 
         var c = await svc.AddReviewCommentAsync(ticketId, body, sev, AuthorKind.Claude,
-            filePath, line, diffSide, qaItemId, qaShotOrder);
+            filePath, line, diffSide, qaItemId, qaShotOrder, repo: repo);
         return c is null
             ? new { error = $"Ticket {ticketId} not found" }
-            : (object)new { c.Id, severity = c.Severity.ToString(), file = c.FilePath, c.Line, anchoredAt = c.AnchorSha };
+            : (object)new { c.Id, severity = c.Severity.ToString(), repo = c.Repo, file = c.FilePath, c.Line, anchoredAt = c.AnchorSha };
     }
 
     [McpServerTool, Description(
@@ -828,6 +831,24 @@ public class TicketTools
             return new { error = $"Ticket {ticketId} is a {t.Track} ticket, so it has no branch under review." };
         if (string.IsNullOrWhiteSpace(sha))
             return new { error = "No sha given. Run `git rev-parse HEAD` in your worktree and pass what it prints." };
+
+        // A review of several repos had its commits recorded by the worker before this run began
+        // (SetReviewHeadsAsync), one per repo; a run that calls this out of habit with one repo's
+        // HEAD is told so rather than overwriting the set with half of it.
+        var target = await svc.GetReviewTargetAsync(ticketId);
+        if (ReviewRepos.Parse(target?.Repos).Count > 0)
+        {
+            var given = QaCommits.Parse(sha);
+            var recorded = QaCommits.Parse(target!.ReviewedAtSha);
+            if (given.All(g => recorded.Any(r => r.Sha.StartsWith(g.Sha, StringComparison.OrdinalIgnoreCase))))
+                return new { ticketId, reviewedAt = target.ReviewedAtSha, note = "Already recorded for every repo under review; nothing to do." };
+            return new
+            {
+                error = $"This review is of {target.Repos}, and the commits it read were recorded when the workspace was "
+                      + $"prepared: {target.ReviewedAtSha ?? "(none yet)"}. '{sha.Trim()}' is not one of them - check you "
+                      + "are reading the repos under review, and do not call this again.",
+            };
+        }
 
         // Both, from the one call: the pass has just read this commit, and it is also what origin was
         // carrying when the worktree was prepared moments ago. They diverge later, when the author

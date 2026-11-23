@@ -58,9 +58,9 @@ public record TicketSummaryDto(
     // Sitting in NeedsRefinement while its independent analysis is written. On the row because the
     // claim passes such a ticket over, and without it that looks like the heartbeat ignoring it.
     bool AwaitingAnalysis = false,
-    // The repo the branch under review is in, on a project of several: the one the row's checkout
-    // puts on their branch. Null on a project of one and on a delivery ticket.
-    string? ReviewRepo = null,
+    // The repos the branch under review is in, on a project of several: the ones the row's checkout
+    // can put on their branch. Null on a project of one and on a delivery ticket.
+    IReadOnlyList<string>? ReviewRepos = null,
     // A bug fix, for the card's chip. See Ticket.IsBug.
     bool IsBug = false,
     // The base its owner filed it on (Ticket.BaseBranch), for the card's base chip. Null - almost
@@ -166,11 +166,12 @@ public record TicketAttachmentDto(string FileName, string LocalPath, long Bytes,
 /// <c>ReviewedAtSha</c> disagree — so every staged comment's line numbers describe a branch that has
 /// moved. Computed rather than stored: it is a comparison of two columns, and a third column saying
 /// the same thing is a third column that can be wrong.</param>
-/// <param name="Repo">The repo the branch is in, on a project of several; null on a project of one.</param>
+/// <param name="Repos">The repos the branch is in, on a project of several (ReviewTarget.Repos),
+/// in config order; null on a project of one.</param>
 public record ReviewTargetDto(
     string? PrId, string? PrUrl, string SourceBranch, string? TargetBranch, string? PrAuthor,
     string? ReviewedAtSha, string? HeadSha, string? Verdict, DateTime? SubmittedAt, bool Stale,
-    string? Repo = null);
+    IReadOnlyList<string>? Repos = null);
 
 /// <summary>
 /// One piece of staged feedback. <paramref name="Stale"/> means the file this points at changed
@@ -180,7 +181,10 @@ public record ReviewTargetDto(
 public record ReviewCommentDto(
     int Id, string? FilePath, int? Line, string Side, string Body, string Severity, string Status,
     string Author, string? AnchorSha, int? QaItemId, int? QaShotOrder, DateTime? SubmittedAt,
-    int Order, DateTime CreatedAt, bool Stale = false);
+    int Order, DateTime CreatedAt, bool Stale = false,
+    // On a review of several repos, the one FilePath is in (whose pull request it goes into); null
+    // on a project of one and for a comment on the change as a whole.
+    string? Repo = null);
 
 public record TicketDetailDto(
     int Id, string ProjectKey, string Title, string? Description, string Phase,
@@ -353,7 +357,7 @@ public static class TicketMapper
         t.ReviewTarget?.SourceBranch,
         HeldForExpansion(t),
         awaitingAnalysis,
-        t.ReviewTarget?.Repo,
+        ReposOf(t.ReviewTarget),
         t.IsBug,
         SliceBranches.OwnBase(t),
         waitingForDevice,
@@ -480,12 +484,17 @@ public static class TicketMapper
     private static ReviewTargetDto? ToReviewTarget(ReviewTarget? r) => r is null ? null : new(
         r.PrId, r.PrUrl, r.SourceBranch, r.TargetBranch, r.PrAuthor,
         r.ReviewedAtSha, r.HeadSha, r.Verdict?.ToString(), r.SubmittedAt,
-        HasMoved(r.ReviewedAtSha, r.HeadSha), r.Repo);
+        HasMoved(r.ReviewedAtSha, r.HeadSha), ReposOf(r));
 
+    private static IReadOnlyList<string>? ReposOf(ReviewTarget? r) =>
+        ReviewRepos.Parse(r?.Repos) is { Count: > 0 } repos ? repos : null;
+
+    // Against its own repo's head on a review of several: a push to the other repo moves nothing a
+    // comment on this one's lines claims.
     private static ReviewCommentDto ToReviewComment(ReviewComment c, ReviewTarget? target) => new(
         c.Id, c.FilePath, c.Line, c.Side.ToString(), c.Body, c.Severity.ToString(), c.Status.ToString(),
         c.Author.ToString(), c.AnchorSha, c.QaItemId, c.QaShotOrder, c.SubmittedAt, c.Order, c.CreatedAt,
-        HasMoved(c.AnchorSha, target?.HeadSha));
+        HasMoved(c.AnchorSha, ReviewRepos.HeadOf(target?.HeadSha, c.Repo)), c.Repo);
 
     /// <summary>
     /// Whether the branch has moved under something written against <paramref name="writtenAt"/>.

@@ -228,8 +228,9 @@ export const setReviewVerdict = (ticketId: number, verdict: ReviewVerdict, note?
 // The whole review as markdown, ready to paste into the pull request. This is how v1 sends
 // feedback: no credentials, nothing written to anyone's repository, and no way to post the wrong
 // thing to the wrong place.
-export const getReviewMarkdown = (ticketId: number) =>
-  fetch(`/api/tickets/${ticketId}/review/markdown`).then(json<{ markdown: string }>);
+/** On a review of several repos, `repo` gives the paste for that repo's pull request. */
+export const getReviewMarkdown = (ticketId: number, repo?: string) =>
+  fetch(`/api/tickets/${ticketId}/review/markdown${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`).then(json<{ markdown: string }>);
 
 // Records that the owner has sent it. Marks every pending comment Submitted and stamps the target,
 // which is what flips the gate from "waiting on you" to "waiting on them" - the reason this track

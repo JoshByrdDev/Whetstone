@@ -19,8 +19,10 @@ public record CreateTicketRequest(string ProjectKey, string? Title, string? Desc
     // does not have and every rule reading the pair would have to cope.
     string? Track = null, string? SourceBranch = null, string? TargetBranch = null,
     string? PrUrl = null, string? PrId = null, string? PrAuthor = null,
-    // The repo their branch is in: required on a project of several repos, refused on a project of one.
+    // The repos their branch is in, on a project of several (Repo for one of them): optional, since
+    // every writable repo with the branch on origin is found and joins anyway. Refused on a project of one.
     string? Repo = null,
+    string[]? Repos = null,
     // Absent = the project's default (ProjectConfig.SkipClassroomAnalysisByDefault), so every way a
     // ticket gets created honours it, not only the form that knows to ask.
     bool? SkipClassroomAnalysis = null,
@@ -66,7 +68,11 @@ public record SetBranchNameRequest(string? Branch);
 
 /// <summary>Staging one piece of feedback. Everything but the body has a sensible default.</summary>
 public record AddReviewCommentRequest(string Body, string? FilePath = null, int? Line = null,
-    string? Side = null, string? Severity = null);
+    string? Side = null, string? Severity = null, string? Repo = null);
+
+/// <summary>What a review pass checked out on a project of several repos: their branch's commit in each.</summary>
+public record SetReviewHeadsRequest(List<ReviewHeadRequest>? Heads);
+public record ReviewHeadRequest(string? Dir, string? Sha);
 
 /// <summary>Editing one. Every field is optional — an absent one is left alone.</summary>
 public record UpdateReviewCommentRequest(string? Body = null, string? Severity = null, string? Status = null,
@@ -124,28 +130,43 @@ public record CycleReportRequest(
 public static class TicketEndpoints
 {
     /// <summary>
-    /// Why a review ticket cannot name <paramref name="named"/> as the repo its branch is in, or null
-    /// with <paramref name="repo"/> set to the repo's folder name as configured - null on a project
-    /// of one, which names none. A read-only repo is refused: nobody's pull request is delivered into
-    /// a repo this project never delivers from.
+    /// Which repos a review ticket is of, from the ones its owner <paramref name="named"/> and the
+    /// ones <paramref name="onOrigin"/> - every writable repo where their branch is on origin with
+    /// commits of its own (<see cref="TicketGitService.ReviewReposOnOriginAsync"/>) - or the refusal.
+    /// <para>
+    /// One change is often a pull request in each of two repos, and a review of one of them, with
+    /// the other at its base, judges half the change against code that will not ship beside it. So
+    /// naming a repo is not needed and never narrows the review: what is found joins what is named.
+    /// A named repo must be a writable one of this project - nobody's pull request is delivered into
+    /// a repo this project never delivers from. <paramref name="repos"/> is the stored list, in
+    /// config order; null on a project of one, which names none.
+    /// </para>
     /// </summary>
-    public static string? ReviewRepoError(ProjectConfig cfg, string? named, out string? repo)
+    public static string? ReviewReposError(ProjectConfig cfg, string branch, IEnumerable<string?>? named,
+        IEnumerable<string> onOrigin, out string? repos)
     {
-        repo = null;
-        var name = named?.Trim() ?? "";
+        repos = null;
+        var names = (named ?? Array.Empty<string?>()).Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n!.Trim()).ToList();
         if (!cfg.IsMultiRepo)
-            return name.Length == 0 ? null : $"{cfg.DisplayName} is one repo, with no repo named '{name}' in it.";
+            return names.Count == 0 ? null : $"{cfg.DisplayName} is one repo, with no repo named '{names[0]}' in it.";
 
         var dirs = string.Join(", ", cfg.Repos.Where(m => !m.ReadOnly).Select(m => m.Dir));
-        if (name.Length == 0)
-            return $"{cfg.DisplayName} is several repos: say which one the branch is in ({dirs}).";
-        var member = cfg.Repos.FirstOrDefault(m => string.Equals(m.Dir, name, StringComparison.OrdinalIgnoreCase));
-        if (member is null)
-            return $"{cfg.DisplayName} has no repo named '{name}'. The branch can be in {dirs}.";
-        if (member.ReadOnly)
-            return $"'{member.Dir}' is read-only in {cfg.DisplayName}: nothing is delivered from it, so there is no pull request in it to review. The branch can be in {dirs}.";
-        repo = member.Dir;
-        return null;
+        var chosen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names)
+        {
+            var member = cfg.Repos.FirstOrDefault(m => string.Equals(m.Dir, name, StringComparison.OrdinalIgnoreCase));
+            if (member is null)
+                return $"{cfg.DisplayName} has no repo named '{name}'. The branch can be in {dirs}.";
+            if (member.ReadOnly)
+                return $"'{member.Dir}' is read-only in {cfg.DisplayName}: nothing is delivered from it, so there is no pull request in it to review. The branch can be in {dirs}.";
+            chosen.Add(member.Dir);
+        }
+        foreach (var dir in onOrigin) chosen.Add(dir);
+
+        repos = ReviewRepos.Format(cfg.Repos.Where(m => !m.ReadOnly && chosen.Contains(m.Dir)).Select(m => m.Dir));
+        return repos is null
+            ? $"'{branch}' is not on origin with commits of its own in any of {cfg.DisplayName}'s repos ({dirs}). Push it, or name the repo it will be in."
+            : null;
     }
 
     /// <summary>
@@ -1040,15 +1061,20 @@ public static class TicketEndpoints
             {
                 if (string.IsNullOrWhiteSpace(req.SourceBranch))
                     return Results.BadRequest(new { error = "A peer review ticket needs the branch it is reviewing." });
-                // A pull request lives in one repo, so on a project of several the review names it:
-                // the workspace holds that one at their branch and the others at their bases.
-                if (ReviewRepoError(registry.GetProjectConfig(projectKey), req.Repo, out var reviewRepo) is { } repoError)
+                // On a project of several repos the review is of every repo their branch is in -
+                // one change, a pull request in each - found on origin, beside any the owner named.
+                var reviewCfg = registry.GetProjectConfig(projectKey);
+                var onOrigin = reviewCfg.IsMultiRepo
+                    ? await git.ReviewReposOnOriginAsync(projectKey, req.SourceBranch.Trim())
+                    : Array.Empty<string>();
+                if (ReviewReposError(reviewCfg, req.SourceBranch.Trim(), (req.Repos ?? Array.Empty<string>()).Append(req.Repo),
+                        onOrigin, out var reviewRepos) is { } repoError)
                     return Results.BadRequest(new { error = repoError });
 
                 reviewTarget = new ReviewTarget
                 {
                     SourceBranch = req.SourceBranch.Trim(),
-                    Repo = reviewRepo,
+                    Repos = reviewRepos,
                     TargetBranch = string.IsNullOrWhiteSpace(req.TargetBranch) ? null : req.TargetBranch.Trim(),
                     PrUrl = string.IsNullOrWhiteSpace(req.PrUrl) ? null : req.PrUrl.Trim(),
                     PrId = string.IsNullOrWhiteSpace(req.PrId) ? null : req.PrId.Trim(),
@@ -1575,13 +1601,15 @@ public static class TicketEndpoints
             if (await svc.GetAsync(id) is { } t)
             {
                 var target = await svc.GetReviewTargetAsync(id);
-                if (await git.ReviewAnchorProblemAsync(t.ProjectKey, target?.Repo, target?.ReviewedAtSha,
-                        TicketService.ReviewFilePath(req.FilePath, target?.Repo), req.Line, side) is { } badAnchor)
+                if (TicketService.ReviewCommentRepoError(target, req.Repo, req.FilePath, out var repo, out var path) is { } repoError)
+                    return Results.BadRequest(new { error = repoError });
+                if (await git.ReviewAnchorProblemAsync(t.ProjectKey, repo, ReviewRepos.HeadOf(target?.ReviewedAtSha, repo),
+                        path, req.Line, side) is { } badAnchor)
                     return Results.BadRequest(new { error = badAnchor });
             }
 
             var c = await svc.AddReviewCommentAsync(id, req.Body, severity, AuthorKind.Human,
-                req.FilePath, req.Line, side);
+                req.FilePath, req.Line, side, repo: req.Repo);
             return c is null ? Results.NotFound() : Results.Ok(new { c.Id });
         });
 
@@ -1665,16 +1693,35 @@ public static class TicketEndpoints
         // The v1 send: the whole review as markdown, ready to paste into the pull request. Worth
         // having even once posting is automated - a reviewer who wants to reword something in the
         // host's own editor should not have to fight the tool for the text.
+        // On a review of several repos, `?repo=` gives the paste for that repo's pull request: its
+        // own comments and the ones about the whole change. Without it, every comment, each
+        // location led by its repo.
         app.MapGet("/api/tickets/{id:int}/review/markdown", async (
-            int id, TicketService svc, LinkedIssueResolver resolver) =>
+            int id, string? repo, TicketService svc, LinkedIssueResolver resolver) =>
         {
             var t = await svc.GetAsync(id);
             if (t is null) return Results.NotFound();
             if (t.Track != TicketTrack.Review)
                 return Results.BadRequest(new { error = "This is not a peer review ticket." });
+            string? forRepo = null;
+            if (!string.IsNullOrWhiteSpace(repo) && (forRepo = ReviewRepos.Find(t.ReviewTarget, repo)) is null)
+                return Results.BadRequest(new { error = $"'{repo.Trim()}' is not under review here." });
 
             var r = await resolver.ResolveAsync(t);
-            return Results.Ok(new { markdown = ReviewMarkdown.Compose(t, r.Title) });
+            return Results.Ok(new { markdown = ReviewMarkdown.Compose(t, r.Title, forRepo) });
+        });
+
+        // What a pass on a project of several repos checked out, from the worker before its agent
+        // starts (Resolve-ReviewWorkspace): their branch's commit in each repo it is in. Sets the
+        // repos under review and the commits the pass's comments are anchored to.
+        app.MapPut("/api/tickets/{id:int}/review/heads", async (
+            int id, SetReviewHeadsRequest req, TicketService svc) =>
+        {
+            var heads = (req.Heads ?? new()).Where(h => !string.IsNullOrWhiteSpace(h.Dir) && !string.IsNullOrWhiteSpace(h.Sha))
+                .Select(h => (h.Dir!.Trim(), h.Sha!.Trim())).ToList();
+            if (heads.Count == 0) return Results.BadRequest(new { error = "No heads given: name each repo under review and its commit." });
+            var r = await svc.SetReviewHeadsAsync(id, heads);
+            return r is null ? Results.NotFound() : Results.Ok(new { repos = r.Repos, reviewedAt = r.ReviewedAtSha });
         });
     }
 

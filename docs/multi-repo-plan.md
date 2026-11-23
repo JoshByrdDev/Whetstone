@@ -296,24 +296,44 @@ On a workspace there was no HEAD to record, so the gate always went ahead with a
 
 ## The Review track - phase 2, built
 
-The first of phase 2 (open question 7). A pull request lives in one repo, so a review does too.
+The first of phase 2 (open question 7). A pull request lives in one repo, but a change often does
+not: the API and the screen that calls it are a pull request in each, under one story, on a branch
+of the same name. It was first built as one review per pull request, with the other repos at their
+bases, and that reviewed half of every such change against code that would not ship beside it -
+findings asking the author for "the other pull request" that was sitting on origin, and the checks
+that crossed the two marked Blocked. So a review is of the change, not of a pull request.
 
-- **`ReviewTarget.Repo`** names it: the folder name as configured, required on a project of several
-  and refused on a project of one, and never a read-only repo, which nothing is delivered from
-  (`TicketEndpoints.ReviewRepoError`). A change that spans repos is one review ticket per PR.
-- **The workspace** (`Resolve-ReviewWorkspace` in `data/worker-repos.ps1`) holds that repo detached
-  at `origin/<their branch>`, through the same review path a project of one takes, and every other
-  repo detached at its base through `Resolve-ReadOnlyWorktree`. It is named after the repo and the
-  branch (`review-<repo>-<branch>`) and reused across passes, set up once like any workspace. A
-  changed repo - theirs or a neighbour - stops the next pass, and the run that changed it is
-  reported per repo on the ticket.
-- **The prompt's Repos note** marks the repo under review and says the rest are context; the
-  review-pr skill has a section of its own after "Several repos", since that one is about building.
-- **Comment paths are relative to the repo under review**, because they are read in its pull
-  request: `TicketService.ReviewFilePath` drops a leading `<repo>/` a run writes out of habit.
-- **The board** shows a review its repo alone (`GitEndpoints.OnlyTheReviewedRepo`) and refuses a
-  checkout or base check naming another; the row's checkout takes that repo, and the new-ticket
-  form asks for it.
+- **`ReviewTarget.Repos`** names the repos under review, comma separated in config order
+  (`ReviewRepos`): every writable repo where `origin/<their branch>` has commits its base does not
+  have, found when the ticket is filed (`TicketGitService.ReviewReposOnOriginAsync`), together with
+  any the owner names (`TicketEndpoints.ReviewReposError`). Naming one is optional and never
+  narrows the review; a read-only repo is refused, and a branch found nowhere and naming nothing
+  is refused. Null on a project of one.
+- **The workspace** (`Resolve-ReviewWorkspace` in `data/worker-repos.ps1`) finds them again each
+  pass by the same rule (`Test-ReviewBranchHasWork`; the two must agree), so a pull request the
+  author opens in a second repo later joins the review. Each is detached at `origin/<their branch>`
+  through the same review path a project of one takes, and every other repo is detached at its base
+  through `Resolve-ReadOnlyWorktree`. It is named after the branch (`review-<branch>`) and reused
+  across passes, set up once like any workspace. A changed repo - theirs or a neighbour - stops the
+  next pass, and the run that changed it is reported per repo on the ticket.
+- **The worker records what it checked out** before the agent starts (`Set-ReviewHeads`,
+  `PUT /api/tickets/{id}/review/heads`): the repos and `dir@sha` per repo into `ReviewedAtSha` and
+  `HeadSha`, which then hold one commit per repo the way `QaItem.VerifiedOn` does. A run that cannot
+  record them does not start; `set_reviewed_commit` is not called on a review of several.
+- **The prompt's Repos note** marks each repo under review with its commit, says when several are
+  reviewed together, and says the rest are context; the review-pr skill has a section of its own
+  after "Several repos", since that one is about building.
+- **A comment says which repo it is about** (`ReviewComment.Repo`), from `repo` or the folder its
+  path starts with (`TicketService.ReviewCommentRepoError`), and its path is relative to that repo,
+  because it is read in that repo's pull request. A file that names neither on a review of several
+  is refused rather than guessed. A comment with no file is about the whole change and has no repo.
+  Each is anchored to its own repo's commit (`ReviewRepos.HeadOf`), so a push to one repo stales
+  that repo's comments and the whole-change ones, and not the other repo's.
+- **The paste** (`ReviewMarkdown`, `?repo=`) is one per pull request: that repo's comments and the
+  whole-change ones, its commit, and a line naming the other repos reviewed with it.
+- **The board** shows a review its repos under review (`GitEndpoints.OnlyTheReviewedRepo`) and
+  refuses a checkout or base check naming another; the row's checkout offers each, and the
+  new-ticket form asks only when the owner wants to name one.
 
 ## Refused in phase 1
 

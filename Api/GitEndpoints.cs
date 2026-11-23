@@ -522,23 +522,24 @@ public static class GitEndpoints
             : null;
 
     /// <summary>
-    /// A review ticket on a project of several repos is about one of them - the one its branch, and
-    /// so its pull request, is in. A read or checkout naming another is refused with that said,
-    /// rather than left to fail as a branch that does not exist there. Null when it may go ahead.
+    /// A review ticket on a project of several repos is about the ones its branch, and so its pull
+    /// requests, are in (<see cref="Models.ReviewTarget.Repos"/>). A read or checkout naming another
+    /// is refused with that said, rather than left to fail as a branch that does not exist there.
+    /// Null when it may go ahead.
     /// </summary>
     public static IResult? NotTheReviewedRepo(Models.Ticket t, string? repo) =>
-        t.Track == Models.TicketTrack.Review && t.ReviewTarget?.Repo is { Length: > 0 } reviewed
-            && !string.Equals(repo?.Trim(), reviewed, StringComparison.OrdinalIgnoreCase)
-            ? Results.BadRequest(new { ok = false, error = $"This review is of '{t.ReviewTarget.SourceBranch}' in {reviewed}, and no other repo has it." })
+        t.Track == Models.TicketTrack.Review && t.ReviewTarget?.Repos is { Length: > 0 } reviewed
+            && Models.ReviewRepos.Find(t.ReviewTarget, repo) is null
+            ? Results.BadRequest(new { ok = false, error = $"This review is of '{t.ReviewTarget.SourceBranch}' in {reviewed}: name one of those." })
             : null;
 
     /// <summary>
-    /// What a review ticket is shown of its project's repos: the one under review, alone. The others
-    /// are in its workspace only to be read, and a review touches none of them.
+    /// What a review ticket is shown of its project's repos: the ones under review. The others are in
+    /// its workspace only to be read, and a review touches none of them.
     /// </summary>
     public static IReadOnlyList<RepoTouch> OnlyTheReviewedRepo(Models.Ticket t, IReadOnlyList<RepoTouch> touches) =>
-        t.Track == Models.TicketTrack.Review && t.ReviewTarget?.Repo is { Length: > 0 } reviewed
-            ? touches.Where(x => string.Equals(x.Dir, reviewed, StringComparison.OrdinalIgnoreCase)).ToList()
+        t.Track == Models.TicketTrack.Review && t.ReviewTarget?.Repos is { Length: > 0 }
+            ? touches.Where(x => Models.ReviewRepos.Find(t.ReviewTarget, x.Dir) is not null).ToList()
             : touches;
 
     /// <summary>

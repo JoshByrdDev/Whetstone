@@ -39,8 +39,13 @@ function Label({ children }: { children: ReactNode }) {
   );
 }
 
+/** A commit as the panel names it - or, on a review of several repos, each repo's (`dir@sha, ...`). */
 function short(sha?: string | null) {
-  return sha ? sha.slice(0, 8) : null;
+  if (!sha) return null;
+  return sha.split(',').map(p => p.trim()).filter(Boolean).map(p => {
+    const at = p.lastIndexOf('@');
+    return at > 0 ? `${p.slice(0, at)}@${p.slice(at + 1, at + 9)}` : p.slice(0, 8);
+  }).join(', ');
 }
 
 export function ReviewPanel({ t, onChanged }: {
@@ -49,8 +54,11 @@ export function ReviewPanel({ t, onChanged }: {
 }) {
   const review = t.review;
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  // Which paste was just copied: '' for the only one, a repo's folder for that repo's pull request.
+  const [copied, setCopied] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A review of several repos is one change with a pull request in each, so each gets its own paste.
+  const pullRequests = (review?.repos?.length ?? 0) > 1 ? review!.repos! : [''];
 
   // One lightbox for the whole panel rather than one per comment, and it is handed the ticket's
   // WHOLE shot set rather than the cited one. Opening from a comment lands on that comment's shot,
@@ -81,14 +89,14 @@ export function ReviewPanel({ t, onChanged }: {
     }
   }
 
-  async function copyForPr() {
+  async function copyForPr(repo: string) {
     setBusy(true);
     setError(null);
     try {
-      const { markdown } = await api.getReviewMarkdown(t.id);
+      const { markdown } = await api.getReviewMarkdown(t.id, repo || undefined);
       await navigator.clipboard.writeText(markdown);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2600);
+      setCopied(repo);
+      setTimeout(() => setCopied(null), 2600);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not copy the review.');
     } finally {
@@ -103,8 +111,13 @@ export function ReviewPanel({ t, onChanged }: {
         <div className="rounded-lg border border-hair bg-black/20 px-3 py-2.5 space-y-1.5">
           <div className="flex items-baseline gap-2 flex-wrap">
             <code className="text-[12px] text-sky-300">{review.sourceBranch}</code>
-            {review.repo && (
-              <span className="text-[11px] text-gray-500">in <code className="text-gray-400">{review.repo}</code></span>
+            {!!review.repos?.length && (
+              <span className="text-[11px] text-gray-500">
+                in {review.repos.map((r, i) => (
+                  <span key={r}>{i > 0 && ' and '}<code className="text-gray-400">{r}</code></span>
+                ))}
+                {review.repos.length > 1 && ', together'}
+              </span>
             )}
             {review.targetBranch && (
               <span className="text-[11px] text-gray-600">→ {review.targetBranch}</span>
@@ -193,14 +206,20 @@ export function ReviewPanel({ t, onChanged }: {
       </div>
 
       <div className="flex items-center gap-2 flex-wrap pt-0.5">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={copyForPr}
-          className="text-[12px] px-3 py-1.5 rounded border border-hair text-gray-300 hover:text-emerald-300 hover:border-emerald-800 disabled:opacity-40 transition-colors"
-        >
-          {copied ? 'Copied — paste it into the PR' : 'Copy for the PR'}
-        </button>
+        {pullRequests.map(repo => (
+          <button
+            key={repo}
+            type="button"
+            disabled={busy}
+            onClick={() => copyForPr(repo)}
+            title={repo ? `${repo}'s own comments, and the ones about the whole change` : undefined}
+            className="text-[12px] px-3 py-1.5 rounded border border-hair text-gray-300 hover:text-emerald-300 hover:border-emerald-800 disabled:opacity-40 transition-colors"
+          >
+            {copied === repo
+              ? `Copied — paste it into ${repo ? `${repo}'s` : 'the'} PR`
+              : repo ? `Copy for ${repo}'s PR` : 'Copy for the PR'}
+          </button>
+        ))}
 
         {/* Recording what you did, not doing it. In v1 the sending happens in your browser; when a
             host client lands, the posting goes behind this same button and no worker gains a route
@@ -243,7 +262,9 @@ function StagedComment({ t, c, busy, sent, run, onOpenShot }: {
   const style = SEVERITY_STYLE[c.severity];
   const isDismissed = c.status === 'Dismissed';
   const isSubmitted = c.status === 'Submitted';
-  const where = c.filePath ? (c.line != null ? `${c.filePath}:${c.line}` : c.filePath) : null;
+  // Led by its repo when the review has several, since the path alone could be in either.
+  const file = c.filePath && c.repo && (t.review?.repos?.length ?? 0) > 1 ? `${c.repo}/${c.filePath}` : c.filePath;
+  const where = file ? (c.line != null ? `${file}:${c.line}` : file) : null;
 
   // The shot this finding came out of, if it came out of one. Matched on the slot the comment
   // recorded rather than on its position in the array, because the two only agree while the set is
