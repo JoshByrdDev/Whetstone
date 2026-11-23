@@ -247,7 +247,17 @@ if ($c -match ($sep + '(?:terraform|tofu)\b')) {
 }
 
 # git push is already forbidden by the heartbeat prompt; this is the enforcement of it.
-if ($c -match ($sep + 'git\b[^\r\n;&|]*\bpush\b')) {
+# It looks for push where git reads its verb, past git's own options, and anywhere in the
+# command rather than only at its start, so a push handed to bash -c, xargs or a submodule
+# foreach is still one. The word alone is not: a branch, a file or a commit message may say it.
+$gitValue  = '(?:"[^"]*"|''[^'']*''|[^\s;&|]+)'
+$gitGlobal = '(?:-[Cc]\s*' + $gitValue + '|--(?:git-dir|work-tree|namespace|config-env)(?:=|\s+)' + $gitValue + '|--?[A-Za-z][\w-]*(?:=' + $gitValue + ')?)'
+$gitVerb   = '\bgit(?:\.exe)?[\x22\x27]?\s+(?:' + $gitGlobal + '\s+)*[\x22\x27]?'
+if ($c -match '\bgit-(?:http-)?push\b' -or
+    $c -match ($gitVerb + '(?:http-)?push\b') -or
+    $c -match ($gitVerb + '(?:\$\(|`)[^)`\r\n]*\bpush\b') -or
+    $c -match ($gitVerb + '(?:subtree|lfs)\b[^\r\n;&|]*\bpush\b') -or
+    $c -match '\balias\.[^\s=]+[\s=][^\r\n;&|]*\bpush\b') {
     Deny "'git push' - this pipeline is entirely local and never publishes a branch"
 }
 
