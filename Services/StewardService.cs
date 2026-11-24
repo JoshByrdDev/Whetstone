@@ -255,25 +255,36 @@ public partial class StewardService
             .Where(i => i.ProjectKey == projectKey && i.ClosedAt == null && i.DeliveredAt == null).OrderBy(i => i.At).ToListAsync(ct);
 
         // Every open slice takes what has landed on the base since, by a merge (docs/slice-branches.md,
-        // section 2). A conflict nothing settled is the owner's: the run is told, and asks.
+        // section 2). A conflict nothing settled - or a clean merge the sync checks fail - becomes a
+        // catch-up ticket the board files, for a worker to merge by hand; while one is open the board
+        // does not try the merge again, since only that ticket's merge will settle it.
         var slices = new List<object>();
         foreach (var open in await OpenSlicesAsync(cfg!, ct))
         {
             var slice = open.Branch;
-            var r = await _git.SyncSliceAsync(projectKey, slice, cfg.StewardMode == StewardMode.Propose, open.From, ct);
-            if (r.Answer != "up-to-date")
+            if (cfg.StewardMode != StewardMode.Propose && await OpenCatchUpAsync(projectKey, open.Unit, ct) is { } catching)
+            {
                 slices.Add(new
                 {
-                    branch = slice, from = open.From, answer = r.Answer, commits = r.Commits, files = r.Files.Count == 0 ? null : r.Files, why = r.Why,
-                    ask = r.Answer switch
-                    {
-                        "conflict" => $"Ask the owner: {slice} cannot take {open.From ?? "the base"}'s latest without a conflict in {string.Join(", ", r.Files)}, and only a person can settle it.",
-                        // Clean to git, broken to the checks: the owner's too, and not "bookkeeping" -
-                        // say what failed, from `why`, rather than guessing from the files.
-                        "check-failed" => $"Ask the owner: {slice} merges {open.From ?? "the base"}'s latest cleanly, but the merge fails the project's sync checks, so the branch was not moved. Quote what failed from `why`; only a person can settle it.",
-                        _ => null,
-                    },
+                    branch = slice, from = open.From, answer = "catching-up", catchUp = catching.Id,
+                    note = $"#{catching.Id} is bringing {slice} up to {catching.CatchUpFrom} (it is in {catching.Phase}). Nothing to ask: leave it to the pipeline.",
                 });
+                continue;
+            }
+            var r = await _git.SyncSliceAsync(projectKey, slice, cfg.StewardMode == StewardMode.Propose, open.From, ct);
+            if (r.Answer == "up-to-date") continue;
+            var catchUp = r.Answer is "conflict" or "check-failed" ? await CatchUpAsync(cfg, open, r, ct) : null;
+            slices.Add(new
+            {
+                branch = slice, from = open.From, answer = r.Answer, commits = r.Commits, files = r.Files.Count == 0 ? null : r.Files, why = r.Why,
+                catchUp = catchUp?.TicketId,
+                note = catchUp?.Say,
+                ask = catchUp is not null ? null : r.Answer switch
+                {
+                    "conflict" or "check-failed" => $"Would file a catch-up ticket for a worker to merge {open.From ?? "the base"} into {slice}: say so, and ask nothing.",
+                    _ => null,
+                },
+            });
         }
 
         var (still, gone) = await FreshReasonsAsync(projectKey, why, ct);
@@ -838,8 +849,16 @@ public partial class StewardService
         var (t, no) = await TicketOfAsync(projectKey, ticketId);
         if (t is null) return no!;
 
-        var d = string.IsNullOrWhiteSpace(t.Branch) ? null : await _git.BranchDiffAsync(projectKey, t.Branch, path, DiffMaxChars, ct);
+        // A catch-up's diff against its slice is everything the parent did, reviewed and merged there
+        // already; what this ticket did is its merge's resolution, so that is what is shown.
+        var d = string.IsNullOrWhiteSpace(t.Branch) ? null
+            : t.IsCatchUp ? await _git.CatchUpDiffAsync(projectKey, t.Branch, path, DiffMaxChars, ct)
+            : await _git.BranchDiffAsync(projectKey, t.Branch, path, DiffMaxChars, ct);
         if (d is null) return Refuse("no-branch", $"Ticket {ticketId} has no branch to show.");
+        if (t.IsCatchUp && !d.Value.Cut)
+            return new StewardReply("diff", $"A catch-up of {t.CatchUpFrom}: its own commits on the slice, each merge shown as git log --remerge-diff - "
+                + "the difference between git's automatic merge (conflict markers included) and the merge as committed. That is the resolution alone; "
+                + "what either side brought unchanged is not here, because it was reviewed and merged on that side.", d.Value.Text);
         return new StewardReply("diff", d.Value.Cut
             ? $"Cut: the diff is {d.Value.Length} characters. Ask again with a path for one file's share of it."
             : null, d.Value.Text);
@@ -882,9 +901,16 @@ public partial class StewardService
         // stale tip clears a change that is not the one that would merge, and was asked again
         // after every rebase. Rebased first, the question is about the tip that merges.
         if (change.Behind > 0)
-            return Refuse("behind", $"The base has moved by {change.Behind} commit(s) since this branch was last rebased. Rebase it, then merge again.");
+            return Refuse("behind", t.IsCatchUp
+                ? $"The slice has moved by {change.Behind} commit(s) since this catch-up was made. Bring it up with steward_rebase - for a catch-up that merges the slice into it, never a rebase - then merge again."
+                : $"The base has moved by {change.Behind} commit(s) since this branch was last rebased. Rebase it, then merge again.");
 
-        var flags = await FlagsAsync(cfg, t, change, ct);
+        // A catch-up's change against its slice is the parent's whole change, which passed its own
+        // flags where it merged. What is put to the flags is what the catch-up itself decided.
+        var flagged = change;
+        if (t.IsCatchUp && await _git.CatchUpOwnFilesAsync(projectKey, t.Branch!, t.CatchUpFrom!, ct) is { } own)
+            flagged = change with { Files = own };
+        var flags = await FlagsAsync(cfg, t, flagged, ct);
         var (cleared, carriedOver) = await ClearedAsync(projectKey, t, change, flags, ct);
         await RecordCarriedClearancesAsync(projectKey, t, change, carriedOver, ct);
         if (flags.Where(f => f.Owner && !cleared.Contains(f.Flag)).ToList() is { Count: > 0 } owners)
@@ -1282,6 +1308,18 @@ public partial class StewardService
         foreach (var k in keptStopped)
             await _tickets.AddCommentAsync(t.Id, TicketGitService.SayStoppedRebaseKept(k, t.Branch), AuthorKind.System);
         if (stuck is not null) return Refuse("refused", stuck);
+
+        // A catch-up's work is its merge commit, which a rebase would flatten: it is brought up by
+        // merging the slice into it instead, and a conflict there goes back like a rebase's does.
+        if (t.IsCatchUp)
+        {
+            var m = await _git.MergeSliceIntoCatchUpAsync(projectKey, t.Branch, ct);
+            if (m.Conflicted) return Refuse("conflict", "Merging the slice into this catch-up conflicts, and was rolled back: nothing was changed. "
+                + "Send it back to NeedsImplementation naming these files, with kind rebase: its implementation run merges the slice in and resolves them.", m.ConflictedFiles);
+            if (!m.Ok) return Refuse("refused", m.Error ?? "The slice could not be merged into the catch-up.");
+            return new StewardReply("rebased", "A catch-up is brought up by merging its slice into it, never rebased: its merge commit is its work.",
+                new { branch = t.Branch, from = m.PreviousSha, to = m.NewSha, merged = true });
+        }
 
         var before = await _git.BranchChangeAsync(projectKey, t.Branch, ct);
         var r = await _git.RebaseAsync(projectKey, t.Branch, ct);

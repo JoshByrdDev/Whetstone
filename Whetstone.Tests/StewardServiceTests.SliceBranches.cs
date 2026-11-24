@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Whetstone.Models;
 using Whetstone.Services;
 using Xunit;
 
@@ -81,15 +82,179 @@ public partial class StewardServiceTests
         Assert.Contains("\"answer\":\"merged\"", begin);
     }
 
+    private List<Ticket> CatchUps() { using var ctx = NewCtx(); return ctx.Tickets.AsNoTracking().Where(t => t.CatchUpFrom != null).ToList(); }
+
     [Fact]
-    public async Task A_slice_that_cannot_take_the_base_is_put_to_the_owner_through_the_run()
+    public async Task A_slice_that_cannot_take_the_base_gets_a_catch_up_ticket_and_the_owner_is_not_asked()
     {
         await OpenSlice(1, "slice/01-first");
         _git.SliceSync["slice/01-first"] = new SliceSyncResult("conflict", 1, new[] { "src/app.ts" }, "nothing was changed");
 
         var begin = Json(await Begin());
-        Assert.Contains("Ask the owner", begin);
-        Assert.Contains("src/app.ts", begin);
+        var t = Assert.Single(CatchUps());
+        Assert.Equal("main", t.CatchUpFrom);
+        Assert.Equal(1, t.PlanUnit);
+        Assert.Equal(TicketPhase.NeedsImplementation, t.Phase);
+        Assert.True(t.SkipClassroomAnalysis);
+        Assert.Null(t.PlanOutcomes);
+        Assert.Contains("git merge --no-ff main", t.Description);
+        Assert.Contains("src/app.ts", t.Description);
+        Assert.DoesNotContain("Ask the owner", begin);
+        Assert.Contains($"\"catchUp\":{t.Id}", begin);
+    }
+
+    [Fact]
+    public async Task A_clean_merge_the_sync_checks_fail_gets_a_catch_up_too()
+    {
+        await OpenSlice(1, "slice/01-first");
+        _git.SliceSync["slice/01-first"] = new SliceSyncResult("check-failed", 2, Array.Empty<string>(), "nothing was changed: 'typecheck' fails on the merge");
+
+        await Begin();
+        var t = Assert.Single(CatchUps());
+        Assert.Contains("'typecheck' fails on the merge", t.Description);
+    }
+
+    [Fact]
+    public async Task While_a_catch_up_is_open_the_board_neither_files_another_nor_tries_the_merge_again()
+    {
+        await OpenSlice(1, "slice/01-first");
+        _git.SliceSync["slice/01-first"] = new SliceSyncResult("conflict", 1, new[] { "src/app.ts" }, "nothing was changed");
+        await Begin();
+        await In(s => s.EndAsync("alpha", "x", false));
+        _git.Synced.Clear();
+
+        var begin = Json(await Begin());
+        Assert.Single(CatchUps());
+        Assert.Empty(_git.Synced);
+        Assert.Contains("\"answer\":\"catching-up\"", begin);
+    }
+
+    [Fact]
+    public async Task Once_a_catch_up_is_done_the_next_conflict_files_a_new_one()
+    {
+        await OpenSlice(1, "slice/01-first");
+        _git.SliceSync["slice/01-first"] = new SliceSyncResult("conflict", 1, new[] { "src/app.ts" }, "nothing was changed");
+        await Begin();
+        await In(s => s.EndAsync("alpha", "x", false));
+        await using (var ctx = NewCtx())
+        {
+            ctx.Tickets.Single(t => t.CatchUpFrom != null).Phase = TicketPhase.Done;
+            await ctx.SaveChangesAsync();
+        }
+
+        await Begin();
+        Assert.Equal(2, CatchUps().Count);
+    }
+
+    [Fact]
+    public async Task A_stacked_slice_catches_up_with_its_parent()
+    {
+        await OpenSlice(1, "slice/01-first");
+        await OpenSlice(2, "slice/02-second", parent: 1);
+        _git.SliceSync["slice/02-second"] = new SliceSyncResult("conflict", 3, new[] { "src/notify.ts" }, "nothing was changed");
+
+        await Begin();
+        var t = Assert.Single(CatchUps());
+        Assert.Equal("slice/01-first", t.CatchUpFrom);
+        Assert.Equal(2, t.PlanUnit);
+    }
+
+    [Fact]
+    public async Task In_propose_mode_no_catch_up_is_filed()
+    {
+        // Propose only dry-runs the merge, which says how far behind and never reaches the conflict.
+        Configure("propose");
+        await OpenSlice(1, "slice/01-first");
+        _git.SliceSync["slice/01-first"] = new SliceSyncResult("conflict", 1, new[] { "src/app.ts" }, "nothing was changed");
+
+        await Begin();
+        Assert.Empty(CatchUps());
+    }
+
+    private async Task<int> CatchUpAtReview()
+    {
+        await using var ctx = NewCtx();
+        var t = new Ticket { ProjectKey = "alpha", Title = "Catch up slice 1 with main", Phase = TicketPhase.NeedsReview, Branch = "catch-up-1",
+            WorktreePath = _dataRoot, PlanUnit = 1, CatchUpFrom = "main" };
+        ctx.Tickets.Add(t);
+        await ctx.SaveChangesAsync();
+        return t.Id;
+    }
+
+    [Fact]
+    public async Task A_catch_ups_flags_see_only_what_its_merge_decided()
+    {
+        // The parent's never-merged change came in unchanged: it passed its own flags where it merged.
+        _git.Files = new[] { "src/notify.ts", "infra/stack.ts" };
+        _git.CatchUpOwn = new[] { "src/notify.ts" };
+        var id = await CatchUpAtReview();
+        await Begin();
+        Assert.Equal("merged", (await In(s => s.MergeAsync("alpha", id))).Answer);
+    }
+
+    [Fact]
+    public async Task A_catch_up_that_decided_a_never_merged_file_is_still_the_owners()
+    {
+        _git.Files = new[] { "src/notify.ts", "infra/stack.ts" };
+        _git.CatchUpOwn = new[] { "infra/stack.ts" };
+        var id = await CatchUpAtReview();
+        await Begin();
+        Assert.Equal("owner", (await In(s => s.MergeAsync("alpha", id))).Answer);
+    }
+
+    [Fact]
+    public async Task A_catch_up_whose_own_files_cannot_be_told_is_flagged_on_its_whole_change()
+    {
+        _git.Files = new[] { "src/notify.ts", "infra/stack.ts" };
+        _git.CatchUpOwn = null;
+        var id = await CatchUpAtReview();
+        await Begin();
+        Assert.Equal("owner", (await In(s => s.MergeAsync("alpha", id))).Answer);
+    }
+
+    [Fact]
+    public async Task A_catch_up_behind_its_slice_is_brought_up_by_merging_the_slice_in()
+    {
+        _git.Behind = 2;
+        var id = await CatchUpAtReview();
+        await Begin();
+        var behind = await In(s => s.MergeAsync("alpha", id));
+        Assert.Equal("behind", behind.Answer);
+        Assert.Contains("never a rebase", behind.Why);
+
+        var r = await In(s => s.RebaseAsync("alpha", id));
+        Assert.Equal("rebased", r.Answer);
+        Assert.Equal(new[] { "catch-up-1" }, _git.CatchUpMerged);
+        Assert.Empty(_git.Rebased);
+    }
+
+    [Fact]
+    public async Task A_catch_up_whose_slice_will_not_merge_in_goes_back_as_a_conflict()
+    {
+        _git.Behind = 1;
+        _git.CatchUpMergeConflicts = new[] { "src/notify.ts" };
+        var id = await CatchUpAtReview();
+        await Begin();
+        var r = await In(s => s.RebaseAsync("alpha", id));
+        Assert.Equal("conflict", r.Answer);
+        Assert.Contains("kind rebase", r.Why);
+    }
+
+    [Fact]
+    public async Task A_catch_ups_diff_is_its_merges_resolution()
+    {
+        var id = await CatchUpAtReview();
+        await Begin();
+        var d = await In(s => s.DiffAsync("alpha", id, null));
+        Assert.Equal("remerge-diff", d.Data);
+        Assert.Contains("remerge-diff", d.Why);
+    }
+
+    [Fact]
+    public void A_catch_up_is_never_force_pushed_and_any_other_ticket_may_be()
+    {
+        Assert.NotNull(Whetstone.Api.GitEndpoints.RefuseRewriteCatchUp(new Ticket { CatchUpFrom = "slice/01-first" }, "force push it"));
+        Assert.Null(Whetstone.Api.GitEndpoints.RefuseRewriteCatchUp(new Ticket(), "force push it"));
     }
 
     [Fact]

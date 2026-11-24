@@ -51,6 +51,14 @@ Most projects are one repo, and this section does not apply to them. When your p
 - **Every step passes:** `set_phase` to `NeedsReview`. The next steward run closes the ticket and calls Z1 done; that is what makes the slice built.
 - **A step fails:** block the ticket, naming the step it failed at, what you did, and what happened instead, with its shot. Never fix it here and never change a file. The steward files the fix against the outcome that step cites, and when it is merged the walk-through is run again from the start.
 
+## A slice's catch-up
+
+`get_ticket` also returns **`catchUpFrom`**. When it is set this ticket merges that branch into its slice, because the board could not, and its code is the merge's resolution - nothing either side brought unchanged, which was tested where it was built.
+
+- **Part A reads the resolution, not the diff.** `git diff <base-ref>...HEAD` is the other side's whole change. What this ticket decided is `git log --first-parent --remerge-diff -p <base-ref>..HEAD`: each merge shown as the difference between git's automatic merge and the merge as committed. Review that, and any commit on top of it.
+- **Test where the two sides met.** One QA item per conflicted file's behaviour, from each side: what `<catchUpFrom>` made it do, and what the slice made it do, both driven on the merged build. The project's tests and typecheck on the merged tree are an item too.
+- **A fault in either side's own work** that the merge did not cause is not this ticket's: report it in a comment, and pass or fail only what the merge decided.
+
 ## Ticket state - use the `tickets` MCP tools
 
 - `get_ticket` to read the ticket: its `description`, `workItems` (what implementation was asked to build), `qaItems`, and `skipQaTesting`.

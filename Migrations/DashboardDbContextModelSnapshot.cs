@@ -3015,6 +3015,9 @@ namespace Whetstone.Migrations
                     b.Property<DateTime?>("BranchMadeAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("CatchUpFrom")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 

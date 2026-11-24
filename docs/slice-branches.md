@@ -138,8 +138,28 @@ spells out the project's base directly instead of asking is a bug this change wi
   `merge --no-ff`, the way `syncFrom` does now for the one integration branch. It is never a rebase:
   a slice branch has had tickets merged into it, and rewriting it would orphan every branch forked
   from it. A merge that stops on a conflict is handed to the project's `rebase-resolve.ps1` first,
-  as a rebase is today, and otherwise asks the owner. A stacked slice takes its parent's branch,
-  and the base reaches it through the parent.
+  as a rebase is today. A stacked slice takes its parent's branch, and the base reaches it through
+  the parent.
+- **A catch-up ticket, when the board cannot merge it itself.** A conflict the resolver declines,
+  or a clean merge the sync checks fail (below), used to be put to the owner, who opened a session
+  and had it merged by hand - nearly always without a decision of theirs in it. Now the board
+  files a ticket for it at the start of the steward run (`StewardService.CatchUpAsync`), as it files
+  a walk-through: on the slice (`PlanUnit`), so it forks from the slice's branch; straight to
+  NeedsImplementation; `Ticket.CatchUpFrom` naming the branch to merge in. One at a time per slice,
+  and while one is open the board does not try the merge again. Its work is one real
+  `merge --no-ff` commit, and that commit is the whole point - squashed or rebased it is a plain
+  commit, the slice never records that it holds the other branch, and the next catch-up conflicts on
+  the same lines. So nothing that rewrites a ticket's branch runs on one: the worker's start rebase,
+  squash and hand-off rebase stand aside (`Test-CatchUpBranch` checks its shape instead, and a merge
+  left resolved but uncommitted is committed as a merge), the board's rebase merges the slice into
+  it, and its force push refuses. It goes through QA and refinement like any ticket, and the steward
+  reviews and merges it into the slice as it merges every other, with three differences: its diff is
+  the merge's resolution (`git log --first-parent --remerge-diff`), not the other side's whole
+  change; its flags see only the files neither side left as they were (`CatchUpOwnFilesAsync`),
+  because what came in unchanged passed its flags where it merged; and `behind` brings it up by
+  merging the slice in. What stays the owner's is what always was: a catch-up that blocks, on two
+  sides that cannot both stand, reaches them as a blocked ticket. Covered by
+  `data/worker-catchup.tests.ps1` and the `CatchUp` tests.
   A merge git calls clean - or one the resolver settled - can still break the slice: a stacked
   slice renamed a function while its parent went on adding callers, and nothing conflicted. So a
   project can name `steward.syncChecks`, short checks (a typecheck, not the test suite, because they

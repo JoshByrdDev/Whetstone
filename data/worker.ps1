@@ -1681,6 +1681,77 @@ function Format-ReviewNote {
         " Wherever your skill says one commit against the base ref, it means this shape instead - its **Under PR review** section says what changes for this phase. The heartbeat keeps the branch to this shape after you and does not rebase it."
 }
 
+# ---- A slice's catch-up ------------------------------------------------------------------------
+#
+# A catch-up ticket (Ticket.CatchUpFrom) brings its slice's branch up to another branch - the slice's
+# parent, or the base - because the board's own merge of it conflicted past the project's resolver.
+# Its work is one real merge commit, and that commit is the point: the slice records that it holds
+# the other branch only by having it as a parent. Squashed or rebased it is a plain commit, and the
+# next catch-up conflicts on the same lines again. So the start rebase, the squash and the hand-off
+# rebase all stand aside for it, and the hand-off checks the shape instead (Test-CatchUpBranch).
+# data/worker-catchup.tests.ps1 covers this.
+
+# The prompt's line for a catch-up, appended to the base-ref line; empty for any other ticket.
+function Format-CatchUpNote {
+    param([string]$From, [string]$BaseRef)
+    if (-not "$From".Trim()) { return '' }
+    return "`n- **A slice's catch-up:** this ticket brings ``$BaseRef`` up to ``$($From.Trim())``, which the board could not merge by itself." +
+        " The work is ONE real merge commit: ``git merge --no-ff $($From.Trim())``, every conflict resolved so both sides' changes stand, and the merge committed as a merge (``git commit --no-edit``, never ``--squash``)." +
+        " No rebase, no squash, no cherry-pick, no ``reset`` that reaches the merge: each turns it into a plain commit and the slice never records that it holds ``$($From.Trim())``." +
+        " A later fix of yours goes in a commit on top of the merge. If ``$BaseRef`` moves while you work, bring it in with another ``git merge --no-ff $BaseRef``, never a rebase." +
+        " Generated files (a migration and its journal or snapshot, a lockfile, generated types) are generated again by the project's own tooling after the merge, the slice's after the other side's." +
+        " Wherever your skill says one commit against the base ref, or tells you to rebase or squash, it means this shape instead - its **A slice's catch-up** section says what changes for this phase. The heartbeat keeps to this shape after you and does not squash or rebase the branch."
+}
+
+# A catch-up run that resolved its merge but stopped short of committing it: every conflict settled
+# and staged, MERGE_HEAD still there. That is finished work one command from done, and the leftover
+# net would otherwise abort it - so the merge is committed as a merge here, first. A merge with files
+# still unmerged is left for the leftover net to keep and abort, as any stopped operation is.
+# Returns $null when there was nothing to do, or @{ ok; sha; reason }.
+function Complete-CatchUpMerge {
+    param([string]$WorkDir)
+    $ErrorActionPreference = 'Continue'
+    $gitDir = "$(git -C $WorkDir rev-parse --git-dir 2>$null)".Trim()
+    if (-not $gitDir) { return $null }
+    if (-not [System.IO.Path]::IsPathRooted($gitDir)) { $gitDir = Join-Path $WorkDir $gitDir }
+    if (-not (Test-Path -LiteralPath (Join-Path $gitDir 'MERGE_HEAD'))) { return $null }
+    if (@(git -C $WorkDir diff --name-only --diff-filter=U 2>$null | Where-Object { $_ }).Count -gt 0) {
+        return @{ ok = $false; reason = 'the merge still has unmerged files' }
+    }
+    git -C $WorkDir add -A *> $null
+    git -C $WorkDir -c core.editor=true commit --no-edit *> $null
+    if ($LASTEXITCODE -ne 0) { return @{ ok = $false; reason = 'git could not commit the resolved merge' } }
+    return @{ ok = $true; sha = "$(git -C $WorkDir rev-parse --short HEAD 2>$null)".Trim() }
+}
+
+# Whether a catch-up's branch has the shape its ticket asks for, at hand-off: it holds more of $From
+# than its slice does (so the merge was made), it still stands on the slice's own commits rather than
+# on copies of them (a rebase onto $From leaves the branch meeting the slice only where the slice
+# met $From), and it merges with the slice as the slice is now.
+# Returns @{ holdsFrom; keepsSlice; conflicts; behind; base }.
+function Test-CatchUpBranch {
+    param([string]$WorkDir, [string]$From, [string]$BaseRef)
+    $ErrorActionPreference = 'Continue'
+    $fromRef = "refs/heads/$From"
+    git -C $WorkDir rev-parse --verify --quiet $fromRef *> $null
+    if ($LASTEXITCODE -ne 0) { $fromRef = $From }
+    $mine = "$(git -C $WorkDir merge-base HEAD $fromRef 2>$null)".Trim()
+    $slices = "$(git -C $WorkDir merge-base $BaseRef $fromRef 2>$null)".Trim()
+    # The slice already holds all of $From: nothing was left to catch up, which is not this run's fault.
+    git -C $WorkDir merge-base --is-ancestor $fromRef $BaseRef *> $null
+    $already = ($LASTEXITCODE -eq 0)
+    $holds = $already
+    if (-not $holds -and $mine -and $slices -and $mine -ne $slices) {
+        git -C $WorkDir merge-base --is-ancestor $slices $mine *> $null
+        $holds = ($LASTEXITCODE -eq 0)
+    }
+    $meets = "$(git -C $WorkDir merge-base HEAD $BaseRef 2>$null)".Trim()
+    $keeps = $already -or ($meets -and $meets -ne $slices)
+    $behind = [int]"$(git -C $WorkDir rev-list --count "HEAD..$BaseRef" 2>$null)".Trim()
+    $merge = if ($behind -gt 0) { Get-MergeConflicts -WorkDir $WorkDir -BaseRef $BaseRef } else { @{ ok = $true; conflicts = @() } }
+    return @{ holdsFrom = [bool]$holds; keepsSlice = [bool]$keeps; conflicts = @($merge.conflicts); behind = $behind; base = $BaseRef }
+}
+
 # The board's reading of reviewedOn now, for after the agent: a run that classifies its send-back as
 # found in PR review turns the mode on mid-run, so the claim's copy is stale for the nets. Returns
 # @{ ok; reviewedOn } - ok $false when the board could not be asked, and the claim's copy stands.
@@ -2434,6 +2505,10 @@ $resumed     = if ($Claim.resumed) { "yes" } else { "no" }
 # agent, since a run that classifies its send-back as found in PR review turns it on mid-run.
 $reviewedOn = "$($Claim.ticket.reviewedOn)".Trim()
 if ($reviewedOn) { Write-Log "  Under PR review: the reviewer last saw $reviewedOn." }
+# A slice's catch-up (Ticket.CatchUpFrom): the branch this ticket merges into its slice. Its work is a
+# merge commit, so nothing below squashes or rebases it (see Test-CatchUpBranch).
+$catchUpFrom = "$($Claim.ticket.catchUpFrom)".Trim()
+if ($catchUpFrom) { Write-Log "  A slice's catch-up: merges $catchUpFrom into its slice; no squash, no rebase." }
 
 # Human-authored standing instructions for this ticket. Injected into EVERY phase's prompt
 # (not left to the worker to fetch) so it is always in context and always outranks the
@@ -2992,7 +3067,19 @@ if ($reviewedOn -and ($skill -in @('implement', 'qa-test'))) {
     Write-Log "  Start rebase skipped: the branch is under PR review."
     $runDetail.startRebase = 'skipped'
 }
-if ($repoDir -and -not $multiRepo -and -not $readsOnly -and -not $reviewedOn -and ($skill -in @('implement', 'qa-test')) -and $wt.path) {
+# Never on a catch-up either: its work is a merge commit, which a rebase would flatten. A slice that
+# moved is merged into it by the implementation run, and the hand-off says whether it still merges.
+if ($catchUpFrom -and -not $reviewedOn -and ($skill -in @('implement', 'qa-test'))) {
+    Write-Log "  Start rebase skipped: the ticket is a slice's catch-up."
+    $runDetail.startRebase = 'skipped'
+}
+# A worker host mirrors the ticket's base and the slice branches, which is not always what a catch-up
+# merges in: a slice catching up with the project's base needs that base as the board host has it now.
+if ($catchUpFrom -and $onHost -and $repoDir) {
+    $fromSync = Sync-BoardRefs -RepoDir $repoDir -BaseBranch $catchUpFrom -MirrorSlices:$mirrorSlices
+    if (-not $fromSync.ok) { Write-Log "  Could not refresh $catchUpFrom from the board host for the catch-up: $($fromSync.reason)" }
+}
+if ($repoDir -and -not $multiRepo -and -not $readsOnly -and -not $reviewedOn -and -not $catchUpFrom -and ($skill -in @('implement', 'qa-test')) -and $wt.path) {
     if ($onHost) {
         $resync = Sync-BoardRefs -RepoDir $repoDir -BaseBranch $effectiveBase -MirrorSlices:$mirrorSlices
         if (-not $resync.ok) { Write-Log "  Could not refresh the board host's base before the start rebase: $($resync.reason)" }
@@ -3069,6 +3156,8 @@ else {
 # The branch is in a pull request someone has reviewed: said on the base-ref line, because it changes
 # what "the base ref" is measured for. Empty otherwise, so every other run reads as it always has.
 $reviewNote = Format-ReviewNote -ReviewedOn $reviewedOn
+# A catch-up says so on the same line, for the same reason: it changes what a commit against the base ref is.
+$reviewNote += Format-CatchUpNote -From $catchUpFrom -BaseRef $(if ($baseRefNow) { $baseRefNow } else { $effectiveBase })
 
 # What this run should know about the state of its worktree, on the working-directory line: that
 # speculate's install is still going beside it (Start-BackgroundSetup), or that implement starts on
@@ -3615,6 +3704,16 @@ function Invoke-HandOffNets {
     param([string]$WorkDir, [string]$RepoDir, [string]$EffectiveBase, [string]$Label = '', $Member = $null)
     $in = if ($Label) { "``$Label``: " } else { '' }
 
+    # A catch-up that settled every conflict and stopped one command short: its merge is committed
+    # as a merge, before the leftover net would keep and abort it as a stopped operation.
+    if ($catchUpFrom) {
+        $done = Complete-CatchUpMerge -WorkDir $workDir
+        if ($done -and $done.ok) {
+            Write-Log "  ${in}WARNING: $skill left its catch-up merge resolved but uncommitted - committed as $($done.sha)."
+            Send-TicketComment -TicketId $ticketId -Body "${in}The $skill phase resolved the merge of ``$catchUpFrom`` and staged every file, but did not commit it. The heartbeat committed it as the merge it is ($($done.sha)), with git's own merge message."
+        }
+    }
+
     $leftovers = Save-WorkerLeftovers -WorkDir $workDir -TicketId $ticketId -Title $title `
         -IssueRef "$($Claim.issueCommitRef)" -Skill $skill
     if ($leftovers -and $leftovers.stopped) {
@@ -3634,6 +3733,49 @@ function Invoke-HandOffNets {
     elseif ($leftovers) {
         Write-Log "  ${in}WARNING: $skill left $($leftovers.files) file(s) uncommitted and the safety-net commit FAILED."
         Send-TicketComment -TicketId $ticketId -Body "${in}The $skill phase left $($leftovers.files) file(s) uncommitted on '$($leftovers.branch)' and the heartbeat could not commit them automatically. The next phase will block on branch setup until this is sorted out by hand."
+    }
+
+    # A catch-up is neither squashed nor rebased: its work is a merge commit, and both would make it
+    # a plain one. At refinement's hand-off the branch is asked instead whether it has that shape and
+    # still merges with its slice; a branch that does not goes back to implementation, which is the
+    # phase that can make the merge again.
+    if ($catchUpFrom) {
+        if ($skill -ne 'refine') { return }
+        if ($onHost) {
+            $resync = Sync-BoardRefs -RepoDir $repoDir -BaseBranch $effectiveBase -MirrorSlices:$mirrorSlices
+            if (-not $resync.ok) { Write-Log "  ${in}Could not refresh the board host's branches before the catch-up check: $($resync.reason)." }
+        }
+        $baseRef = Resolve-BaseRef -RepoDir $workDir -BaseBranch $effectiveBase -MergeLocally $mergeLocally
+        if (-not $baseRef) { $baseRef = $effectiveBase }
+        $shape = Test-CatchUpBranch -WorkDir $workDir -From $catchUpFrom -BaseRef $baseRef
+        $why = $null
+        if (-not $shape.holdsFrom) {
+            $why = "The branch does not hold ``$catchUpFrom`` by a merge: it has nothing of it that ``$baseRef`` lacks. The work of this ticket is ``git merge --no-ff $catchUpFrom``, resolved and committed as a merge."
+        }
+        elseif (-not $shape.keepsSlice) {
+            $why = "The branch no longer stands on ``$baseRef``'s own commits - it meets the slice only where the slice met ``$catchUpFrom``, which is what a rebase onto ``$catchUpFrom`` leaves. Reset it to the slice and make the merge again: ``git merge --no-ff $catchUpFrom``, never a rebase."
+        }
+        elseif ($shape.conflicts.Count -gt 0) {
+            $files = ($shape.conflicts | ForEach-Object { "- $_" }) -join "`n"
+            $why = "``$baseRef`` has moved by $($shape.behind) commit(s) since, and the branch no longer merges with it. Merge it in - ``git merge --no-ff $baseRef``, never a rebase - and resolve:`n`n$files"
+        }
+        elseif ($shape.behind -gt 0) {
+            Write-Log "  ${in}Catch-up is $($shape.behind) behind $baseRef and merges cleanly - the steward merges the slice in before its merge."
+        }
+        if ($why) {
+            $current = Get-TicketPhase -TicketId $ticketId
+            if ($current -eq 'NeedsReview') {
+                Write-Log "  ${in}Catch-up is not ready to merge - sending back to implementation."
+                Send-TicketComment -TicketId $ticketId -Body "${in}This catch-up is going back for another implementation pass rather than to review. $why"
+                Set-TicketPhase -TicketId $ticketId -Phase "NeedsImplementation" -Reason "The catch-up's branch is not a merge that is ready to land." | Out-Null
+                $script:handOffSentBack = $true
+            }
+            else {
+                Write-Log "  ${in}Catch-up is not ready to merge; ticket is already in $current - leaving it there."
+                Send-TicketComment -TicketId $ticketId -Body "${in}Refinement had already sent this catch-up on to $current, so it stays there. For that pass: $why"
+            }
+        }
+        return
     }
 
     # Under PR review the shape is different and so are both nets below: the reviewed commits stay,

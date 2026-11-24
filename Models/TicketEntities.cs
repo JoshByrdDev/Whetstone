@@ -494,6 +494,23 @@ public class Ticket
     public bool Walkthrough { get; set; }
 
     /// <summary>
+    /// A slice's catch-up (docs/slice-branches.md, "Keeping up with the base"): the branch this
+    /// ticket merges into its slice's branch, because the board's own catch-up merge of it conflicted
+    /// past the project's resolver, or merged clean and failed the sync checks. Filed by the board,
+    /// on the slice (<see cref="PlanUnit"/>), so it forks from the slice's branch like any of its
+    /// tickets. Its work is one real merge commit - <c>git merge --no-ff</c> of this branch, resolved
+    /// - and that commit is the point: squashed or rebased it is a plain commit, the slice never
+    /// records that it has this branch, and the next catch-up conflicts on the same lines. So nothing
+    /// that rewrites a ticket's branch runs on one: the worker's start rebase, squash and hand-off
+    /// rebase, the board's rebase and force push. Set at creation, never by a tool.
+    /// </summary>
+    public string? CatchUpFrom { get; set; }
+
+    /// <summary>Whether this is a slice's catch-up (<see cref="CatchUpFrom"/>).</summary>
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public bool IsCatchUp => !string.IsNullOrWhiteSpace(CatchUpFrom);
+
+    /// <summary>
     /// Hand this ticket to refinement without waiting for an independent Classroom analysis of it.
     /// <para>
     /// By default a delivery ticket in NeedsRefinement is not claimed until an analysis of its

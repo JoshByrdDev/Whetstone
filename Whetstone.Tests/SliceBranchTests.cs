@@ -653,6 +653,95 @@ public class SliceBranchTests : IDisposable
         Assert.Equal(tip, Rev(Child));
     }
 
+    // ---- a slice's catch-up ------------------------------------------------------------------
+
+    /// <summary>
+    /// The slice and the base both wrote shared.txt, so the slice cannot take the base; a catch-up
+    /// ticket's branch, cu-13, forked from the slice, holds the base by a resolved merge commit. The
+    /// hub stays on main, and the catch-up's worktree is removed unless <paramref name="keepTree"/>.
+    /// </summary>
+    private async Task<string?> CatchUpLaidOutAsync(bool keepTree = false)
+    {
+        await LayOutAsync();
+        OnBranch(Slice, "shared.txt", "S2: the slice's side");
+        Commit(_hub, "shared.txt", "M2: the base's side");
+        await using (var db = new DashboardDbContext(_options))
+        {
+            db.Tickets.Add(new Ticket { ProjectKey = "alpha", Title = "Catch up", Branch = "cu-13", PlanUnit = 13, CatchUpFrom = "main" });
+            await db.SaveChangesAsync();
+        }
+        var wt = Path.Combine(_root, "wt-cu");
+        Git(_hub, "worktree", "add", "-q", "-b", "cu-13", wt, Slice);
+        Assert.NotEqual(0, Run(wt, "merge", "--no-ff", "main").Code);
+        File.WriteAllText(Path.Combine(wt, "shared.txt"), "S2: the slice's side\nM2: the base's side\n");
+        Git(wt, "add", "-A");
+        Git(wt, "-c", "core.editor=true", "commit", "-q", "--no-edit");
+        if (keepTree) return wt;
+        Git(_hub, "worktree", "remove", "--force", wt);
+        return null;
+    }
+
+    [Fact]
+    public async Task A_catch_ups_own_files_are_the_ones_its_merge_decided()
+    {
+        await CatchUpLaidOutAsync();
+        // fix.txt came from the base unchanged, cards.txt is the slice's own: neither is the catch-up's.
+        Assert.Equal(new[] { "shared.txt" }, await _svc.CatchUpOwnFilesAsync("alpha", "cu-13", "main"));
+        // ...while the change against the slice is the base's whole change too.
+        Assert.Contains("fix.txt", (await _svc.BranchChangeAsync("alpha", "cu-13"))!.Files);
+    }
+
+    [Fact]
+    public async Task A_catch_ups_diff_is_the_resolution_alone()
+    {
+        await CatchUpLaidOutAsync();
+        var d = await _svc.CatchUpDiffAsync("alpha", "cu-13", null, 100_000);
+        Assert.NotNull(d);
+        Assert.Contains("shared.txt", d.Value.Text);
+        Assert.DoesNotContain("fix.txt", d.Value.Text);
+    }
+
+    [Fact]
+    public async Task A_catch_up_behind_its_slice_takes_it_by_a_merge_without_a_checkout()
+    {
+        await CatchUpLaidOutAsync();
+        OnBranch(Slice, "other.txt", "S3: another ticket of the slice");
+        var tip = Rev("cu-13");
+
+        var r = await _svc.MergeSliceIntoCatchUpAsync("alpha", "cu-13");
+        Assert.True(r.Ok, r.Error);
+        Assert.Equal(new[] { tip, Rev(Slice) }, Lines("rev-list", "--parents", "-n", "1", "cu-13").Single().Split(' ').Skip(1));
+        // The catch-up's own merge of the base is still in it, as it was.
+        Assert.Equal(0, Run(_hub, "merge-base", "--is-ancestor", tip, "cu-13").Code);
+        Assert.Equal("main", Lines("rev-parse", "--abbrev-ref", "HEAD").Single());
+    }
+
+    [Fact]
+    public async Task A_catch_up_held_in_a_worktree_takes_its_slice_there()
+    {
+        var wt = await CatchUpLaidOutAsync(keepTree: true);
+        OnBranch(Slice, "other.txt", "S3: another ticket of the slice");
+
+        var r = await _svc.MergeSliceIntoCatchUpAsync("alpha", "cu-13");
+        Assert.True(r.Ok, r.Error);
+        Assert.Equal(wt, r.RanIn);
+        Assert.True(File.Exists(Path.Combine(wt!, "other.txt")));
+        Assert.Equal(2, Lines("rev-list", "--parents", "-n", "1", "cu-13").Single().Split(' ').Length - 1);
+    }
+
+    [Fact]
+    public async Task A_catch_up_whose_slice_moved_onto_its_resolution_conflicts_and_nothing_moves()
+    {
+        await CatchUpLaidOutAsync();
+        OnBranch(Slice, "shared.txt", "S3: the slice wrote the resolved line again");
+        var tip = Rev("cu-13");
+
+        var r = await _svc.MergeSliceIntoCatchUpAsync("alpha", "cu-13");
+        Assert.True(r.Conflicted);
+        Assert.Contains("shared.txt", r.ConflictedFiles);
+        Assert.Equal(tip, Rev("cu-13"));
+    }
+
     // ---- plumbing ----------------------------------------------------------------------------
 
     private async Task SeedAsync()

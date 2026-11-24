@@ -149,7 +149,7 @@ public class TicketService
             .Select(t => new Ticket
             {
                 Id = t.Id, ProjectKey = t.ProjectKey, Title = t.Title, IssueKey = t.IssueKey, Phase = t.Phase,
-                PhaseBeforeBlock = t.PhaseBeforeBlock, Track = t.Track, Walkthrough = t.Walkthrough,
+                PhaseBeforeBlock = t.PhaseBeforeBlock, Track = t.Track, Walkthrough = t.Walkthrough, CatchUpFrom = t.CatchUpFrom,
                 PlanUnit = t.PlanUnit, PlanOutcomes = t.PlanOutcomes, Branch = t.Branch,
                 MergeSha = t.MergeSha, MergedAt = t.MergedAt, IsBug = t.IsBug, Resolution = t.Resolution, BoardOrder = t.BoardOrder,
                 CreatedAt = t.CreatedAt, UpdatedAt = t.UpdatedAt,
@@ -179,7 +179,7 @@ public class TicketService
             Id = t.Id, ProjectKey = t.ProjectKey, Title = t.Title, Phase = t.Phase, Track = t.Track,
             IssueKey = t.IssueKey, IssueUrl = t.IssueUrl, Branch = t.Branch, BaseBranch = t.BaseBranch, BoardOrder = t.BoardOrder,
             Priority = t.Priority, RequiresSpeculationReview = t.RequiresSpeculationReview,
-            SkipQaTesting = t.SkipQaTesting, Walkthrough = t.Walkthrough, SkipClassroomAnalysis = t.SkipClassroomAnalysis,
+            SkipQaTesting = t.SkipQaTesting, Walkthrough = t.Walkthrough, CatchUpFrom = t.CatchUpFrom, SkipClassroomAnalysis = t.SkipClassroomAnalysis,
             GateAnalysisId = t.GateAnalysisId, PlanUnit = t.PlanUnit, IsBug = t.IsBug, Resolution = t.Resolution,
             BlockedReason = t.BlockedReason, PhaseBeforeBlock = t.PhaseBeforeBlock,
             CreatedAt = t.CreatedAt, UpdatedAt = t.UpdatedAt,

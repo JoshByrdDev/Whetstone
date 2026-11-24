@@ -220,6 +220,16 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File data/worker-review.tests.ps1
 dotnet test Whetstone.Tests -c Release --filter "FullyQualifiedName~UnderReview"
 ```
 
+A slice's **catch-up** ticket (`Ticket.CatchUpFrom`, docs/slice-branches.md) is the other branch
+nothing rewrites: its work is one real merge commit of another branch into its slice, which a
+squash or a rebase would flatten into a plain one. The same places ask - the worker's nets
+(`Test-CatchUpBranch`), the board's rebase (which merges the slice in instead) and force push
+(`RefuseRewriteCatchUp`), and every skill's **A slice's catch-up** section, a pipeline rule.
+
+```bash
+pwsh -NoProfile -ExecutionPolicy Bypass -File data/worker-catchup.tests.ps1
+```
+
 ## A project can be several repos
 
 A project's `projectPath` is either a git repo or, with `repos`, a folder of repos side by side that

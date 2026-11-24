@@ -40,6 +40,17 @@ In this phase:
 - **The first fix you commit makes the round's commit; everything after it in the same round amends it** - each later work item, and any later run before the ticket is back at review (a QA bounce, an owner's note): `git commit --amend`, never onto the reviewed commit. Tick items off as usual: an amended round commit is committed work.
 - **Write its message in the repo's own style for review fixes** - the conventions file says, or the history of `<base-ref>` shows how this team marks one - and about this round only: what the reviewer asked for and what changed for it. It is read beside the commit they already reviewed, so it does not restate the feature.
 
+## A slice's catch-up - only when your prompt says **A slice's catch-up**
+
+Most tickets are never one, and this section does not apply to them. When your prompt has an **A slice's catch-up** line - `get_ticket` shows it as `catchUpFrom` - the board filed this ticket because it could not merge another branch (the slice's parent, or the base) into this ticket's slice by itself. Both sides are finished, reviewed work. This ticket's work is to make them fit, as one real merge commit, and nothing else:
+
+- **Make the merge, once:** `git merge --no-ff <catchUpFrom>` in your worktree. Resolve every conflicted file so that both sides' changes stand - read each side's history for the file first (`git log --oneline <merge-base>..<catchUpFrom> -- <file>`, and the same for `<base-ref>`) so you know what each one meant. Then `git commit --no-edit`: a merge commit, with git's own message.
+- **Never rebase, squash, cherry-pick or `reset` past the merge.** The merge commit is how the slice records that it holds `<catchUpFrom>`; any of those makes it a plain commit, and the next catch-up conflicts on the same lines. A fix after the merge is a commit on top of it. Wherever this skill says one commit against the base ref, it means this shape instead.
+- **Generated files are generated, not merged.** A migration and its journal or snapshot, a lockfile, generated types: take `<catchUpFrom>`'s side, then run the project's own tooling to generate the slice's again after it, and commit what it writes on top of the merge.
+- **When the two cannot both stand** - they decide the same behaviour two ways - do not pick one. Block with the question, naming both commits and what each one does.
+- **If `<base-ref>` has moved and no longer merges with the branch** (a send-back says so): `git merge --no-ff <base-ref>`, resolved the same way. Never a rebase.
+- **Build and test the merged tree** - the project's tests and typecheck, and the behaviour both sides changed in each file that conflicted. A defect you find in either side's own work is reported, not fixed here.
+
 ## Ticket state - use the `tickets` MCP tools
 
 - `get_ticket` to read the ticket and its `workItems`. Items with `done: false` are what you implement; `done: true` are already complete - skip them.

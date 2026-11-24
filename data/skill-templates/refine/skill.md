@@ -91,6 +91,15 @@ In this phase:
 - **The merged-PR check in step 2 still applies.** Its "squash and say the branch needs a force push" bullet does not: under review nothing needs a force push.
 - **In your hand-off comment, name what is new for the reviewer** - `git log --oneline <reviewed sha>..HEAD` in each repo - and that pushing it is a fast-forward.
 
+## A slice's catch-up - only when your prompt says **A slice's catch-up**
+
+Most tickets are never one, and this section does not apply to them. When your prompt has an **A slice's catch-up** line - `get_ticket` shows it as `catchUpFrom` - the ticket's work is one real merge commit of `<catchUpFrom>` into its slice, plus any fix-ups on top. That merge commit is the point: it is how the slice records that it holds `<catchUpFrom>`.
+
+- **Do not squash and do not rebase.** Steps 2 and 4's one commit does not apply: the shape is the merge commit, then whatever is on top of it. Never `reset --soft`, `rebase` or `--squash` across the merge.
+- **Check the shape:** `git log --first-parent --oneline <base-ref>..HEAD` shows the merge (`git log -1 --format=%P <sha>` names two parents), and `git merge-base --is-ancestor <catchUpFrom-as-merged> HEAD` holds. If the merge is missing or flattened, send it back to NeedsImplementation saying so.
+- **Read the resolution, not the diff.** `git diff <base-ref>...HEAD` is the whole of the other side, already reviewed where it was merged. What this ticket decided is `git log --first-parent --remerge-diff -p <base-ref>..HEAD`: the difference between git's own merge, conflict markers and all, and the merge as committed. Check every hunk keeps both sides' intent.
+- **Check that it merges, without rebasing:** `git merge-tree --write-tree --name-only HEAD <base-ref>` exits 0 when it does. When it does not, send it back to NeedsImplementation naming the files: that run merges `<base-ref>` in. The heartbeat checks the same after you, and does not squash or rebase the branch.
+
 ## Ticket state - use the `tickets` MCP tools
 
 - `get_ticket` to read the ticket: its `description`, `workItems` (should be `done`), `qaItems` (should be `Passed`, with notes), `qaShots` (the captioned screenshots QA attached), `implementationSummary`, and any linked `issueKey`.

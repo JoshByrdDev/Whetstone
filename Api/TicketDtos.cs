@@ -261,6 +261,9 @@ public record TicketDetailDto(
     // A slice's walk-through: QA on the base branch, driving the story, with no code of its own.
     // Read by the worker off the claim (a detached checkout of the base) and by the QA skill.
     bool Walkthrough = false,
+    // A slice's catch-up (Ticket.CatchUpFrom): the branch this ticket merges into its slice, by one real merge
+    // commit that nothing squashes or rebases. Read by the worker off the claim and by the skills; set by the board.
+    string? CatchUpFrom = null,
     // The owner asked for every QA item to be driven again on this rework: nothing may be carried over.
     // Readable by the QA run through get_ticket; set only from the review gate or the drawer.
     bool FullQaRequired = false,
@@ -440,6 +443,7 @@ public static class TicketMapper
             ? new TicketPlanDto(unit, StewardProgress.OutcomesOf(t))
             : null,
         t.Walkthrough,
+        t.CatchUpFrom,
         t.FullQaRequired,
         t.Needs,
         t.ReviewedOn,

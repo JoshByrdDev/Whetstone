@@ -2454,6 +2454,25 @@ public partial class StewardServiceTests : IDisposable
         /// <summary>What clearing a stuck rebase answers; a test sets it to have one kept or refused.</summary>
         public (IReadOnlyList<StoppedRebaseKept> Kept, string? Why) StoppedAnswer = (Array.Empty<StoppedRebaseKept>(), null);
 
+        /// <summary>Catch-ups brought up by merging their slice in; <see cref="CatchUpMergeConflicts"/> makes that conflict instead.</summary>
+        public List<string> CatchUpMerged = new();
+        public IReadOnlyList<string>? CatchUpMergeConflicts;
+        public Task<RebaseResult> MergeSliceIntoCatchUpAsync(string projectKey, string branch, CancellationToken ct = default)
+        {
+            if (CatchUpMergeConflicts is { } files)
+                return Task.FromResult(new RebaseResult(false, "conflicts", true, files, branch, "slice", null, null, "", Array.Empty<string>()));
+            CatchUpMerged.Add(branch);
+            return Task.FromResult(new RebaseResult(true, null, false, Array.Empty<string>(), branch, "slice", Tip, "merged", "", Array.Empty<string>()));
+        }
+
+        /// <summary>What a catch-up's own merge decided; null is "cannot be told".</summary>
+        public IReadOnlyList<string>? CatchUpOwn;
+        public Task<IReadOnlyList<string>?> CatchUpOwnFilesAsync(string projectKey, string branch, string from, CancellationToken ct = default) =>
+            Task.FromResult(CatchUpOwn);
+
+        public Task<(string Text, bool Cut, int Length)?> CatchUpDiffAsync(string projectKey, string branch, string? path, int maxChars, CancellationToken ct = default) =>
+            Task.FromResult<(string, bool, int)?>(("remerge-diff", false, 12));
+
         public Task<(IReadOnlyList<StoppedRebaseKept> Kept, string? Why)> ClearStoppedRebasesAsync(string projectKey, string branch, CancellationToken ct = default) =>
             Task.FromResult(StoppedAnswer);
 
@@ -2601,8 +2620,10 @@ public partial class StewardServiceTests : IDisposable
         public string[] RebaseResolves = Array.Empty<string>();
         public string? ChangeIdAfterRebase;
 
+        public List<string> Rebased = new();
         public Task<RebaseResult> RebaseAsync(string projectKey, string branch, CancellationToken ct = default)
         {
+            Rebased.Add(branch);
             Behind = 0;
             if (ChangeIdAfterRebase is not null) ChangeId = ChangeIdAfterRebase;
             return Task.FromResult(new RebaseResult(true, null, false, Array.Empty<string>(), branch, "main", "a", "b", "", Array.Empty<string>())

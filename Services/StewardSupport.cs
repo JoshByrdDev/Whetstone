@@ -26,6 +26,12 @@ public interface IStewardGit
     Task<CheckTree> CheckTreeAsync(string projectKey, string branch, CancellationToken ct = default);
     Task<MergeResult> MergeAsync(string projectKey, string branch, string? title, string? description, CancellationToken ct = default);
     Task<RebaseResult> RebaseAsync(string projectKey, string branch, CancellationToken ct = default);
+    /// <summary>A catch-up's rebase: its slice merged into it, never a rebase (<see cref="Models.Ticket.CatchUpFrom"/>).</summary>
+    Task<RebaseResult> MergeSliceIntoCatchUpAsync(string projectKey, string branch, CancellationToken ct = default);
+    /// <summary>The files a catch-up's own merge decided: neither the slice's nor <paramref name="from"/>'s as they stand on the branch. Null when it cannot be told.</summary>
+    Task<IReadOnlyList<string>?> CatchUpOwnFilesAsync(string projectKey, string branch, string from, CancellationToken ct = default);
+    /// <summary>A catch-up's commits on the slice, each merge as its remerge-diff: the resolution alone.</summary>
+    Task<(string Text, bool Cut, int Length)?> CatchUpDiffAsync(string projectKey, string branch, string? path, int maxChars, CancellationToken ct = default);
     Task<(IReadOnlyList<StoppedRebaseKept> Kept, string? Why)> ClearStoppedRebasesAsync(string projectKey, string branch, CancellationToken ct = default);
     /// <summary>
     /// Cut a slice's branch from the base's local tip, or find it already cut (docs/slice-branches.md,

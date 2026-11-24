@@ -219,7 +219,10 @@ public static class GitEndpoints
                  ?? RefuseOnTfvc(registry, t, "rebase it against a remote")) is { } no)
                 return Results.Json(new { ok = false, error = no }, statusCode: 409);
 
-            var result = await git.RebaseAsync(t.ProjectKey, BranchOf(t), ct, repo);
+            // A catch-up's work is its merge commit: it is brought up by merging its slice into it.
+            var result = t.IsCatchUp
+                ? await git.MergeSliceIntoCatchUpAsync(t.ProjectKey, BranchOf(t), ct)
+                : await git.RebaseAsync(t.ProjectKey, BranchOf(t), ct, repo);
             return result.Ok ? Results.Ok(result) : Results.Json(result, statusCode: 409);
         });
 
@@ -232,7 +235,7 @@ public static class GitEndpoints
             if (t is null) return Results.NotFound();
             if (UnnamedRepo(git, registry, t, repo) is { } which) return which;
 
-            if ((RefuseWriteOnReview(t, "force push it") ?? RefuseRewriteUnderReview(t, "force push it")
+            if ((RefuseWriteOnReview(t, "force push it") ?? RefuseRewriteUnderReview(t, "force push it") ?? RefuseRewriteCatchUp(t, "force push it")
                  ?? RefuseOnTfvc(registry, t, "force push it")) is { } no)
                 return Results.Json(new { ok = false, error = no }, statusCode: 409);
 
@@ -577,6 +580,17 @@ public static class GitEndpoints
             ? $"This ticket's pull request is under review, so this will not {action}: that would replace the commits "
             + $"the reviewer read ({t.ReviewedOn}) and lose their comment threads. Each round goes on top of them and pushes "
             + "as a fast-forward. If the branch really must be rewritten, take the ticket out of review on its drawer first."
+            : null;
+
+    /// <summary>
+    /// Why a rewrite of a catch-up's branch must not run (<see cref="Models.Ticket.CatchUpFrom"/>): its
+    /// work is one merge commit, and a rewrite makes it a plain commit, so the slice never records
+    /// that it holds the branch it caught up with. Public for the tests.
+    /// </summary>
+    public static string? RefuseRewriteCatchUp(Models.Ticket t, string action) =>
+        t.IsCatchUp
+            ? $"This ticket is a catch-up of {t.CatchUpFrom}, so this will not {action}: its work is a merge commit, which a rewrite "
+            + "would flatten into a plain one. It is brought up by merging its slice into it, never rebased."
             : null;
 
     /// <summary>How this ticket's issue should be cited in prose that leaves this machine, or null
