@@ -2802,7 +2802,10 @@ if ($repoDir) {
             -ProjectBaseBranch $(Resolve-TicketBase -Claim @{ project = $Claim.project } -DefaultBase $BaseBranch) `
             -CopyFiles @($Claim.project.worktreeCopyFiles) -Setup @($Claim.project.worktreeSetup) `
             -ReviewBranch $(if ($isReview) { $reviewBranch } else { "" }) -MergeLocally $mergeLocally -OnBase ($isWalkthrough -or $isDiscovery) `
-            -BackgroundSetup:($skill -eq 'speculate')
+            -BackgroundSetup:($skill -eq 'speculate') `
+            -MayCreate:([bool]$catchUpFrom -and $skill -eq 'implement')
+        # A catch-up is filed straight to implementation - there is no plan to speculate - so its
+        # first implement run is the one that forks its branch from the slice.
     }
 
     if (-not $wt.ok) {
