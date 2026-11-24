@@ -240,6 +240,32 @@ public class TicketBaseBranchTests : IDisposable
     }
 
     [Fact]
+    public async Task A_defect_naming_a_path_the_base_does_not_have_stays_on_the_feature()
+    {
+        // The feature brings Readiness.cs; the base has never had it. A run names it inside a folder
+        // that is not there, so the path is in neither tree and matches nothing the feature changed.
+        Commit(_hub, "shared.txt", "shared code");
+        Git(_hub, "push", "-q", "origin", "main");
+        Git(_hub, "branch", Feature, "main");
+        OnBranch(Feature, "Readiness.cs", "F: the feature's own code");
+        Git(_hub, "push", "-q", "origin", Feature);
+
+        await using var db = new DashboardDbContext(_options);
+        var alpha = _registry.GetProjectConfig("alpha");
+        var source = new Ticket { Id = 7, ProjectKey = "alpha", BaseBranch = Feature };
+
+        Assert.Null(await _svc.BranchChangesAnyAsync("alpha", Feature, new[] { "Services/signing/Readiness.cs" }));
+        Assert.Equal((Feature, null, null), await TicketEndpoints.DefectBaseAsync(db, _svc, alpha, source,
+            new[] { "Services/signing/Readiness.cs" }));
+
+        // One named path the base does have, and the feature does not change, still makes it the base's.
+        var (own, unit, why) = await TicketEndpoints.DefectBaseAsync(db, _svc, alpha, source,
+            new[] { "Services/signing/Readiness.cs", "shared.txt" });
+        Assert.Equal((null, null), (own, unit));
+        Assert.NotNull(why);
+    }
+
+    [Fact]
     public async Task A_defect_found_in_a_slice_goes_to_the_base_when_the_slice_changed_none_of_its_files()
     {
         Git(_hub, "branch", Slice, "main");

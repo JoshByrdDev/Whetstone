@@ -184,7 +184,8 @@ public static class TicketEndpoints
     /// shared code, and every bug they noticed in it was filed on the feature, where its fix waits for
     /// the feature to ship and the next run on it, seeing more shared code, files the next one there.
     /// <para>
-    /// No files named, or git unable to say, keeps the inheritance: a defect in the branch's own code
+    /// No files named, none of them on the base (a path a model got slightly wrong), or git unable to
+    /// say, keeps the inheritance: a defect in the branch's own code
     /// filed on the base blocks there, which is what inheriting was for. The third value is a line for
     /// the new ticket's description when it was moved, so whoever reads it knows why it is not where
     /// the run was.

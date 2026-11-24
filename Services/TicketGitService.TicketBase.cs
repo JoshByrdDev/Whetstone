@@ -64,25 +64,42 @@ public partial class TicketGitService
     /// branch brings, not what the base gained since. On a project of several repos a path starts with
     /// its repo's folder; a path without one is matched in every writable repo.
     /// </para>
+    /// <para>
+    /// "Changes none" is only an answer when the base has the code: at least one named path has to be
+    /// a file or folder on the base. A model names paths loosely and sometimes wrongly - a folder left
+    /// out, the repo's folder put in the wrong place - and a path that is in neither tree matches
+    /// nothing the branch changed, so without this a defect in the branch's own code, named a little
+    /// wrong, was filed on a base that does not have that code at all. Named nothing the base has, it
+    /// is null: git cannot say, and the defect stays where it was found.
+    /// </para>
     /// </summary>
     public async Task<bool?> BranchChangesAnyAsync(string projectKey, string branch, IReadOnlyCollection<string> paths,
         CancellationToken ct = default)
     {
         var cfg = _registry.GetProjectConfig(projectKey);
         var changed = new List<string>();
+        var onBase = new List<string>();
         foreach (var target in TargetsOf(cfg).Where(t => !t.ReadOnly))
         {
             if (!IsGitRepo(target.Path)) return null;
-            if (branch == target.BaseBranch) continue;
+            var prefix = target.Dir.Length > 0 ? target.Dir + "/" : "";
             var baseRef = await BaseRefAsync(target.Path, cfg, target.BaseBranch, ct);
+            if (baseRef is null) return null;
+            var tree = await GitAsync(target.Path, ct, "ls-tree", "-r", "--name-only", baseRef);
+            if (!tree.Ok) return null;
+            onBase.AddRange(Lines(tree.Stdout).Select(l => prefix + l));
+
+            if (branch == target.BaseBranch) continue;
             var branchRef = await BaseRefAsync(target.Path, cfg, branch, ct);
-            if (baseRef is null || branchRef is null) return null;
+            if (branchRef is null) return null;
             var r = await GitAsync(target.Path, ct, "diff", "--name-only", "--no-renames", $"{baseRef}...{branchRef}");
             if (!r.Ok) return null;
-            var prefix = target.Dir.Length > 0 ? target.Dir + "/" : "";
-            changed.AddRange(r.Stdout.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Select(l => prefix + l));
+            changed.AddRange(Lines(r.Stdout).Select(l => prefix + l));
         }
-        return NamesAny(changed, paths);
+        if (NamesAny(changed, paths)) return true;
+        return NamesAny(onBase, paths) ? false : null;
+
+        static IEnumerable<string> Lines(string s) => s.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0);
     }
 
     /// <summary>
