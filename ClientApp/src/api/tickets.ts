@@ -232,6 +232,12 @@ export const setReviewVerdict = (ticketId: number, verdict: ReviewVerdict, note?
 export const getReviewMarkdown = (ticketId: number, repo?: string) =>
   fetch(`/api/tickets/${ticketId}/review/markdown${repo ? `?repo=${encodeURIComponent(repo)}` : ''}`).then(json<{ markdown: string }>);
 
+// Ask origin now where a review's branch is (ReviewHeadWatcher), rather than waiting for the board's
+// next pass. Records the head only; another pass is still the owner's move. Refused on a QA copy.
+export const checkReviewOrigin = (ticketId: number) =>
+  fetch(`/api/tickets/${ticketId}/review/check-origin`, { method: 'POST' })
+    .then(json<{ moved: boolean; headSha?: string | null; reviewedAtSha?: string | null; headCheckedAt?: string | null }>);
+
 // Records that the owner has sent it. Marks every pending comment Submitted and stamps the target,
 // which is what flips the gate from "waiting on you" to "waiting on them" - the reason this track
 // needs no phase of its own for that.
@@ -283,9 +289,3 @@ export const requestPrototypeScreens = (id: number, screens: { name: string; wha
     headers: jsonHeaders,
     body: JSON.stringify({ screens, again }),
   }).then(json<PrototypeCaptures>);
-
-// Ask origin now where a review's branch is (ReviewHeadWatcher), rather than waiting for the board's
-// next pass. Records the head only; another pass is still the owner's move. Refused on a QA copy.
-export const checkReviewOrigin = (ticketId: number) =>
-  fetch(`/api/tickets/${ticketId}/review/check-origin`, { method: 'POST' })
-    .then(json<{ moved: boolean; headSha?: string | null; reviewedAtSha?: string | null; headCheckedAt?: string | null }>);
