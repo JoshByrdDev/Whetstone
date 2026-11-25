@@ -117,6 +117,23 @@ project's account but the deletes that acknowledge a message. The worker guard a
 `data/heartbeat-prompt.md` do not change: their rule is about agents, and it still holds. A QA copy
 never reads a real queue (`QaIsolation`); intake's tests and the copy use the stand-in transport.
 
+**A prototype is the third, and it is the project's host list wide.** The board photographs a
+ticket's design for the fleet (`prototypeCapture` in the machine-local `project.json`): the links a
+ticket carries, as each first loads (`PrototypeCaptureService`), and the screens a phase asks for by
+what they show (`request_prototype_screens`, `PrototypeScreenService`). A screen is found by an
+agent, the one agent in the pipeline that leaves this machine, and it is the board's, not a
+worker's: launched by the board, on claude only, with no built-in tool at all (`--tools ""` - no
+shell, no editor, no Read), no ticket tools and no ticket text, only a browser whose navigation
+`data/capture-guard.ps1` holds to the listed `hosts` and which the browser's own origin list holds
+to those plus `requestOrigins` (what the pages call and the agent never opens: fonts, and the
+backend a demo login signs in through). It starts at `home` and is told the owner's `guide` - which demo login
+shows what. A worker still opens nothing off the machine and asks; the prompt's rule is unchanged,
+and so is the worker guard. Changing the capture guard? Run its tests:
+
+```bash
+pwsh -NoProfile -ExecutionPolicy Bypass -File data/capture-guard.tests.ps1
+```
+
 Changing the guard? Run its tests. They encode the commands a fleet legitimately runs every day —
 `docker compose down`, `sqlcmd -S localhost,1433`, a single-label docker host in a connection
 string — and a false positive here stops every worker at once:

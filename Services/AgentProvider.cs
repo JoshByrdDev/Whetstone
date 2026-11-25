@@ -330,6 +330,36 @@ public sealed class ClaudeAgentProvider : AgentProvider
     }
 
     /// <summary>
+    /// A schema-answered run whose only tools are the MCP servers in <paramref name="mcpConfig"/> -
+    /// the prototype screen run (<see cref="PrototypeScreenService"/>). No built-in tool at all
+    /// (<c>--tools ""</c>): no shell, no editor, not even Read, so nothing on this machine is in
+    /// the session's reach but what the servers it is handed can do. <paramref name="settings"/>
+    /// carries the run's PreToolUse hook. On a plan's own login only: the API-credits runner is not
+    /// asked to take an MCP config, so a provider built on a key refuses.
+    /// </summary>
+    public AgentRun BuildBrowserRun(string jsonSchema, string mcpConfig, string settings, IEnumerable<string> disallowedTools)
+    {
+        if (_credit is not null) throw new InvalidOperationException("A browser run goes on a Claude login, not API credits.");
+        var run = new AgentRun { FileName = "claude" };
+        if (_configDir != null) run.Environment["CLAUDE_CONFIG_DIR"] = _configDir;
+        run.Arguments.AddRange(new[] { "-p", "--model", _model });
+        AddEffort(run);
+        run.Arguments.AddRange(new[]
+        {
+            "--mcp-config", mcpConfig, NoMcpServers,
+            "--settings", settings,
+            "--output-format", "stream-json",
+            "--verbose",
+            "--json-schema", Compact(jsonSchema),
+            "--tools", "",
+        });
+        var refused = disallowedTools.ToList();
+        if (refused.Count > 0) run.Arguments.AddRange(new[] { "--disallowedTools", string.Join(",", refused) });
+        run.Arguments.AddRange(new[] { "--permission-mode", "bypassPermissions" });
+        return run;
+    }
+
+    /// <summary>
     /// The process a run starts as: the CLI on an account's login, or the Agent SDK runner on a key.
     /// The key goes in the environment and never in the arguments, where a process listing shows it.
     /// <para>

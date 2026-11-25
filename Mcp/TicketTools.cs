@@ -57,7 +57,8 @@ public class TicketTools
         var tracker = trackers.For(t.ProjectKey);
         return TicketMapper.ToDetail(t, r.Title, r.Description, r.Unavailable,
             attachments: cached.Select(a => new TicketAttachmentDto(a.FileName, a.LocalPath, a.Bytes, a.SourceIssue, a.CapturedFrom)).ToList(),
-            attachmentsNote: AttachmentsNote(t, cached, tracker, PrototypeCaptureService.Read(store.Paths, t.Id)),
+            attachmentsNote: AttachmentsNote(t, cached, tracker, PrototypeCaptureService.Read(store.Paths, t.Id),
+                PrototypeScreenService.Read(store.Paths, t.Id)),
             files: ticketFiles, tracker: tracker,
             // The one caller that must have this: it is how a QA run learns which of the green items
             // on its checklist actually describe the branch it is looking at.
@@ -74,11 +75,37 @@ public class TicketTools
     /// </para>
     /// </summary>
     public static string? AttachmentsNote(Ticket t, IReadOnlyList<IssueAttachmentStore.OnDisk> cached,
-        IIssueTracker tracker, IReadOnlyList<PrototypeCaptureService.Entry> captures)
+        IIssueTracker tracker, IReadOnlyList<PrototypeCaptureService.Entry> captures,
+        IReadOnlyList<PrototypeScreenService.Screen>? screens = null)
     {
         var issue = IssueAttachmentsNote(t, cached.Where(a => a.CapturedFrom is null).ToList(), tracker);
-        var shots = CapturesNote(captures);
-        return issue is null ? shots : shots is null ? issue : issue + " " + shots;
+        var parts = new[] { issue, CapturesNote(captures), ScreensNote(screens ?? Array.Empty<PrototypeScreenService.Screen>()) }
+            .Where(p => p is not null).ToArray();
+        return parts.Length == 0 ? null : string.Join(" ", parts);
+    }
+
+    /// <summary>
+    /// The screens a phase asked the board for (<see cref="PrototypeScreenService"/>): which are
+    /// among the attachments, under what name, what each shows, and which could not be taken.
+    /// </summary>
+    public static string? ScreensNote(IReadOnlyList<PrototypeScreenService.Screen> screens)
+    {
+        if (screens.Count == 0) return null;
+        var parts = new List<string>();
+        var ok = screens.Where(s => s.Ok).ToArray();
+        if (ok.Length > 0)
+            parts.Add("Prototype screens the board took on request (request_prototype_screens), among the attachments above: "
+                    + string.Join("; ", ok.Select(s => $"{s.File} is '{s.Name}'{(s.Caption is null ? "" : " - " + s.Caption.TrimEnd('.'))}"))
+                    + ". Each is a picture of the prototype, not of the product - compare the build against it.");
+        var going = screens.Count(s => !s.Settled);
+        if (going > 0)
+            parts.Add($"{going} more {(going == 1 ? "is" : "are")} still being taken - prototype_screens with waitSeconds collects {(going == 1 ? "it" : "them")}.");
+        var failed = screens.Where(s => s.Status == PrototypeScreenService.Failed).ToArray();
+        if (failed.Length > 0)
+            parts.Add("The board could not take " + string.Join("; ", failed.Select(s => $"'{s.Name}' ({s.Error?.TrimEnd('.')})"))
+                    + ". Ask again with a clearer description if the reason says the screen was not found; otherwise a screen nobody could "
+                    + "see is one to block on and ask the owner for, as the prompt says.");
+        return string.Join(" ", parts);
     }
 
     /// <summary>
@@ -96,13 +123,14 @@ public class TicketTools
                     + "prototype or design links in the ticket, since you may not open them yourself: each is the linked page as it "
                     + $"first loads, {PrototypeCaptureService.ViewportWidth}px wide and full length. It shows what the link showed and "
                     + "nothing more - a clickable prototype's other screens are not in it. If the screens this ticket changes are "
-                    + "not among them, the link is still one you have not seen.");
+                    + "not among them, the link is still one you have not seen: ask the board for them with request_prototype_screens.");
         var failed = captures.Where(c => !c.Ok).ToArray();
         if (failed.Length > 0)
             parts.Add("The board could not capture "
                     + string.Join("; ", failed.Select(f => $"{f.Url} (in {f.FoundIn}): {f.Error?.TrimEnd('.')}"))
-                    + ". A prototype, mockup or design link that no attachment shows is one nobody has seen - block and ask "
-                    + "the owner for screenshots of its screens, as the prompt says.");
+                    + ". A prototype, mockup or design link that no attachment shows is one nobody has seen - ask the board for "
+                    + "its screens with request_prototype_screens, and where that is refused, block and ask the owner for "
+                    + "screenshots, as the prompt says.");
         return string.Join(" ", parts);
     }
 

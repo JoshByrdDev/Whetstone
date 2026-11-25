@@ -21,14 +21,39 @@ namespace Whetstone.Services;
 /// text or the line it sits on names one of these words. Left empty, every link to an allowed host
 /// counts - right for a host that serves nothing but designs.
 /// </para>
+/// <para>
+/// <c>home</c>, <c>guide</c> and <c>requestOrigins</c> are for screens rather than links
+/// (<see cref="PrototypeScreenService"/>): a phase asks for a screen by what it shows, and the board
+/// sends a browser-only agent to find it. <c>home</c> is where that agent starts, and has to be on
+/// <c>hosts</c>. <c>guide</c> is what a newcomer needs to get around the prototype - which demo
+/// login shows what - as a string or a list of lines. <c>requestOrigins</c> are origins the
+/// prototype's pages call but the agent never opens: its fonts (<c>https://fonts.googleapis.com</c>),
+/// and the backend its demo login and data come from - without which a prototype whose sign-in
+/// calls out answers every login with the login page again.
+/// </para>
 /// </summary>
-public sealed record PrototypeCaptureConfig(string[] Hosts, string[] LinkText, int MaxLinks)
+public sealed record PrototypeCaptureConfig(string[] Hosts, string[] LinkText, int MaxLinks,
+    string? Home = null, string? Guide = null, string[]? RequestOrigins = null)
 {
     public const int DefaultMaxLinks = 5;
 
     public static readonly PrototypeCaptureConfig Off = new(Array.Empty<string>(), Array.Empty<string>(), DefaultMaxLinks);
 
     public bool IsOn => Hosts.Length > 0;
+
+    /// <summary>Whether a phase can ask for a screen: links are captured, and there is a home on an allowed host to start from.</summary>
+    public bool ScreensOn => IsOn && Home is not null;
+
+    /// <summary>
+    /// What the screen agent's browser may request at all, as its <c>--allowed-origins</c>: each host
+    /// on both schemes, then the request origins. A second layer under the navigation guard, not the
+    /// guard itself - the browser's own list neither covers redirects nor claims to be a boundary.
+    /// </summary>
+    public IReadOnlyList<string> BrowserOrigins() =>
+        Hosts.SelectMany(h => new[] { $"https://{h}", $"http://{h}" })
+            .Concat(RequestOrigins ?? Array.Empty<string>())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
     public static PrototypeCaptureConfig From(IReadOnlyDictionary<string, JsonElement> cfg)
     {
@@ -48,7 +73,30 @@ public sealed record PrototypeCaptureConfig(string[] Hosts, string[] LinkText, i
             .ToArray();
         var max = p.TryGetProperty("maxLinks", out var m) && m.ValueKind == JsonValueKind.Number
             ? Math.Clamp(m.GetInt32(), 1, 20) : DefaultMaxLinks;
-        return new PrototypeCaptureConfig(hosts, Strs(p, "linkText"), max);
+
+        // A home off the allowed hosts is no home: hosts stay the whole permission.
+        string? home = null;
+        if (p.TryGetProperty("home", out var hp) && hp.ValueKind == JsonValueKind.String
+            && PrototypeLinks.Normalize(hp.GetString()!) is { } hu && PrototypeLinks.HostAllowed(hu, hosts))
+            home = hu.AbsoluteUri;
+
+        string? guide = null;
+        if (p.TryGetProperty("guide", out var g))
+            guide = g.ValueKind switch
+            {
+                JsonValueKind.String => g.GetString(),
+                JsonValueKind.Array => string.Join("\n", Strs(p, "guide")),
+                _ => null,
+            };
+        if (string.IsNullOrWhiteSpace(guide)) guide = null;
+
+        var assets = Strs(p, "requestOrigins")
+            .Select(o => PrototypeLinks.Normalize(o) is { } u ? u.GetLeftPart(UriPartial.Authority).ToLowerInvariant() : null)
+            .Where(o => o is not null).Select(o => o!)
+            .Distinct()
+            .ToArray();
+
+        return new PrototypeCaptureConfig(hosts, Strs(p, "linkText"), max, home, guide?.Trim(), assets);
     }
 }
 

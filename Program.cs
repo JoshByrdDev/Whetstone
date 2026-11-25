@@ -198,6 +198,9 @@ builder.Services.AddSingleton<PrototypeCaptureService>();
 // Off the claim's path: a claim's caller gives up after fifteen seconds, and a browser can take longer.
 builder.Services.AddSingleton<PrototypeCaptureQueue>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PrototypeCaptureQueue>());
+// Screens a phase asks for by what they show, taken by a browser-only agent of the board's own.
+builder.Services.AddSingleton<PrototypeScreenService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<PrototypeScreenService>());
 builder.Services.AddSingleton<IssueContextBuilder>();
 // Reads and cleans up the per-ticket git worktrees the heartbeat creates. Creation lives in the
 // heartbeat (it owns branch naming); this side only lists, prunes and removes.
@@ -279,6 +282,7 @@ builder.Services.AddMcpServer()
         return Task.CompletedTask;
     })
     .WithTools<TicketTools>()
+    .WithTools<PrototypeScreenTools>()
     .WithTools<DiscoveryTools>()
     .WithTools<StewardTools>()
     .WithTools<OwnerTodoTools>();

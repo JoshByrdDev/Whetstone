@@ -87,8 +87,10 @@ public class IssueAttachmentStore
                 .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
                 .Select(f => new OnDisk(OriginalName(f.Name), f.FullName, f.Length, d.Key)));
 
-        // The board's own screenshots of prototype links sit in a folder of their own, beside both.
-        return own.Concat(inherited).Concat(PrototypeCaptureService.ListOnDisk(_paths, ticketId)).ToList();
+        // The board's own screenshots of prototype links sit in a folder of their own, beside both,
+        // with the screens a phase asked it for.
+        return own.Concat(inherited).Concat(PrototypeCaptureService.ListOnDisk(_paths, ticketId))
+            .Concat(PrototypeScreenService.ListOnDisk(_paths, ticketId)).ToList();
     }
 
     /// <summary>Undo <see cref="SafeName"/>: drop the attachment id we prefixed for uniqueness.</summary>

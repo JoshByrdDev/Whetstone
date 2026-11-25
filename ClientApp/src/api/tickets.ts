@@ -250,8 +250,25 @@ export interface PrototypeCapture {
   at: string;
   title: string | null;
 }
+// A screen a phase (or the owner) asked the board for by what it shows (PrototypeScreenService).
+export interface PrototypeScreen {
+  id: string;
+  name: string;
+  what: string;
+  requestedBy: string;
+  at: string;
+  status: 'queued' | 'capturing' | 'done' | 'failed';
+  imageUrl: string | null;
+  url: string | null;
+  caption: string | null;
+  error: string | null;
+  settledAt: string | null;
+}
 export interface PrototypeCaptures {
   enabled: boolean;
+  screensOn: boolean;
+  screensUnavailable: string | null;
+  screens: PrototypeScreen[];
   hosts: string[];
   unavailable: string | null;
   captures: PrototypeCapture[];
@@ -260,3 +277,9 @@ export const getPrototypeCaptures = (id: number) =>
   fetch(`/api/tickets/${id}/prototype-captures`).then(json<PrototypeCaptures>);
 export const capturePrototypes = (id: number) =>
   fetch(`/api/tickets/${id}/prototype-captures`, { method: 'POST' }).then(json<PrototypeCaptures>);
+export const requestPrototypeScreens = (id: number, screens: { name: string; what: string }[], again = false) =>
+  fetch(`/api/tickets/${id}/prototype-screens`, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ screens, again }),
+  }).then(json<PrototypeCaptures>);

@@ -214,10 +214,13 @@ public class PrototypeCaptureService
             if (entries.Count == 0 && !Directory.Exists(dir)) return entries;
             Directory.CreateDirectory(dir);
             var keep = entries.Where(e => e.File is not null).Select(e => e.File!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            // The same folder holds the screens a phase asked for (PrototypeScreenService), which no link stands for.
+            keep.UnionWith(PrototypeScreenService.Read(_paths, ticketId).Where(s => s.File is not null).Select(s => s.File!));
             foreach (var f in Directory.EnumerateFiles(dir))
             {
                 var name = Path.GetFileName(f);
-                if (name.Equals(ManifestName, StringComparison.OrdinalIgnoreCase) || keep.Contains(name)) continue;
+                if (name.Equals(ManifestName, StringComparison.OrdinalIgnoreCase) || keep.Contains(name)
+                    || name.StartsWith(PrototypeScreenService.ManifestName, StringComparison.OrdinalIgnoreCase)) continue;
                 try { File.Delete(f); } catch { /* a stale capture that will not delete is deleted next pass */ }
             }
             await File.WriteAllTextAsync(Path.Combine(dir, ManifestName), JsonSerializer.Serialize(entries, Json), ct);
