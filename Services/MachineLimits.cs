@@ -18,7 +18,8 @@ public record MachineLimitsConfig(
     double BerthGb = 2.5, double BerthCores = 1, double EffCoreWeight = 0.5,
     double QaStackGb = 3, double DockerBaseGb = 1,
     double CpuCeilingPct = 85, double MinFreeDiskGb = 20,
-    double MostWorkGainPct = 12, double FastestSlowdown = 2)
+    double MostWorkGainPct = 12, double FastestSlowdown = 2,
+    double WarnSharePct = 25, double CriticalSharePct = 10)
 {
     public const string ConfigKey = "machineLimits";
 
@@ -41,7 +42,12 @@ public record SlotSuggestion(int Set, int? Suggested, string Basis, string Confi
 public record RunSpeedPoint(int Others, int Runs, double SecPerTurn, double ModelSecPerTurn, double MachineSecPerTurn, double Throughput);
 
 /// <param name="Bound"><c>machine</c> when what grew with overlap was time on the machine, <c>model</c> when it was waiting on the model.</param>
-public record RunSpeed(IReadOnlyList<RunSpeedPoint> Points, int? MostWork, int? Fastest, string? Bound, string Summary);
+/// <param name="KneeBound">
+/// The same question asked of the one step past <see cref="MostWork"/>, where the gain fell short: null when
+/// there is no such step. Only a knee the machine caused may lower a suggestion - a curve can be
+/// machine-bound end to end and still flatten at one step because the model was slow that week.
+/// </param>
+public record RunSpeed(IReadOnlyList<RunSpeedPoint> Points, int? MostWork, int? Fastest, string? Bound, string Summary, string? KneeBound = null);
 
 public record MachineSuggestions(string Place, SlotSuggestion Workers, SlotSuggestion Qa, RunSpeed? Speed);
 
@@ -126,29 +132,35 @@ public static class MachineLimits
             return (null, "low", new() { $"{busy.Count} busy minute(s) over {levels.Count} different busy count(s) so far; learning needs {LearnMinutes} over {LearnLevels}." });
 
         var why = new List<string>();
-        var cpu = levels.Select(g => (n: (double)g.Key, y: Quantile(g.Select(s => s.CpuPct!.Value), 0.9), w: (double)g.Count())).ToList();
+        // CPU by its median, not a high quantile: CPU is shared out, so a build that pegs every core
+        // for a minute slows the others and passes. A p90 reads 100% on any machine that builds, at any
+        // count, and a line through those says the machine is full at none.
+        var cpu = levels.Select(g => (n: (double)g.Key, y: Quantile(g.Select(s => s.CpuPct!.Value), 0.5), w: (double)g.Count())).ToList();
         var (ca, cb) = Fit(cpu);
         double limit = double.PositiveInfinity;
         if (cb > 0.5)
         {
             var byCpu = (c.CpuCeilingPct - ca) / cb;
-            why.Add($"CPU (p90) rises about {cb:0}% a berth from {ca:0}%; it would pass {c.CpuCeilingPct:0}% at {Math.Max(byCpu, 0):0.#}.");
+            why.Add($"CPU (median) rises about {cb:0}% a berth from {ca:0}%; it would pass {c.CpuCeilingPct:0}% at {Math.Max(byCpu, 0):0.#}.");
             limit = Math.Min(limit, byCpu);
         }
-        else why.Add($"CPU (p90) hardly moves with more berths (about {Math.Max(cb, 0):0.#}% each).");
+        else why.Add($"CPU (median) hardly moves with more berths (about {Math.Max(cb, 0):0.#}% each).");
 
+        // Memory by its low tail, because running out is not shared out: one bad minute kills a run.
+        // Set against the floor alone - available memory is already what the system is not using, so
+        // keeping a share of all of it back as well counted the system twice, and on a big machine put
+        // the line below the reserve before the first berth.
         var mem = levels.Where(g => g.Any(s => s.MemAvailMb is not null))
             .Select(g => (n: (double)g.Key, y: Quantile(g.Where(s => s.MemAvailMb is not null).Select(s => s.MemAvailMb!.Value / 1024.0), 0.1), w: (double)g.Count()))
             .ToList();
         if (mem.Count >= LearnLevels)
         {
             var (ma, mb) = Fit(mem);
-            var totalGb = (inv?.RamMb ?? samples.LastOrDefault(s => s.MemTotalMb is not null)?.MemTotalMb ?? 0) / 1024.0;
-            var reserve = Math.Max(c.ReserveGbMin, totalGb * c.ReservePct / 100);
+            var floor = c.ReserveGbMin;
             if (mb < -0.05)
             {
-                var byMem = (reserve - ma) / mb;
-                why.Add($"Available memory (p10) falls about {-mb:0.#}GB a berth from {ma:0.#}GB; it would reach the {reserve:0.#}GB reserve at {Math.Max(byMem, 0):0.#}.");
+                var byMem = (floor - ma) / mb;
+                why.Add($"Available memory (p10) falls about {-mb:0.#}GB a berth from {ma:0.#}GB; it would reach {floor:0.#}GB free at {Math.Max(byMem, 0):0.#}.");
                 limit = Math.Min(limit, byMem);
             }
             else why.Add("Available memory hardly moves with more berths.");
@@ -196,21 +208,7 @@ public static class MachineLimits
     {
         var list = new List<Ceiling>();
         var recent = samples.Where(s => now - s.At <= CeilingFor).OrderBy(s => s.At).ToList();
-
-        // Five minutes in a row at warn or worse.
-        if (Runs(recent, s => s.Pressure >= MachinePressure.Warn, 5) is { } p)
-            list.Add(new(Math.Max(1, p.MinBusy - 1), $"Memory pressure stayed at warning or worse for {p.Length} minutes with {p.MinBusy} berth(s) busy ({When(p.At, now)})."));
-
-        // Swap up by a quarter of a GB within five minutes, and not given back during them.
-        for (var i = 0; i + 5 < recent.Count; i++)
-        {
-            if (recent[i].SwapUsedMb is not { } a || recent[i + 5].SwapUsedMb is not { } b) continue;
-            if ((recent[i + 5].At - recent[i].At).TotalMinutes > 7 || b - a < 256) continue;
-            var minBusy = recent.Skip(i).Take(6).Min(s => s.Busy);
-            if (minBusy == 0) continue;
-            list.Add(new(Math.Max(1, minBusy - 1), $"Swap grew {b - a}MB in five minutes with {minBusy} berth(s) busy ({When(recent[i].At, now)})."));
-            break;
-        }
+        if (MemoryCeiling(recent, c) is { } mem) list.Add(mem);
 
         var hit = timeouts.Where(t => now - t <= CeilingFor).OrderBy(t => t).ToList();
         if (hit.Count > 0)
@@ -271,12 +269,18 @@ public static class MachineLimits
             Math.Round((p.k + 1) * solo / p.spt, 2))).ToList();
 
         int? mostWork = null, fastest = null;
+        string? kneeBound = null;
         for (var i = 0; i < points.Count; i++)
         {
             if (points[i].SecPerTurn <= c.FastestSlowdown * solo) fastest = points[i].Others + 1;
             if (mostWork is null && i + 1 < points.Count
                 && points[i + 1].Throughput < points[i].Throughput * (1 + c.MostWorkGainPct / 100))
+            {
                 mostWork = points[i].Others + 1;
+                var model = points[i + 1].ModelSecPerTurn - points[i].ModelSecPerTurn;
+                var machine = points[i + 1].MachineSecPerTurn - points[i].MachineSecPerTurn;
+                kneeBound = model <= 0 && machine <= 0 ? null : machine > model ? "machine" : "model";
+            }
         }
         mostWork ??= points[^1].Others + 1;
 
@@ -287,7 +291,7 @@ public static class MachineLimits
         var summary = $"From {first.Others + 1} to {last.Others + 1} run(s) at once here, time per turn went {first.SecPerTurn:0.#}s -> {last.SecPerTurn:0.#}s: "
             + $"model {first.ModelSecPerTurn:0.#}s -> {last.ModelSecPerTurn:0.#}s, machine {first.MachineSecPerTurn:0.#}s -> {last.MachineSecPerTurn:0.#}s"
             + (bound == "model" ? ". Most of it is waiting on the model, which fewer berths here would not fix." : bound == "machine" ? ". Most of it is the machine itself." : ".");
-        return new RunSpeed(points, mostWork, fastest, bound, summary);
+        return new RunSpeed(points, mostWork, fastest, bound, summary, kneeBound);
     }
 
     // ---- Putting it together -------------------------------------------------
@@ -318,10 +322,15 @@ public static class MachineLimits
         if (speed is not null)
         {
             reasons.Add(speed.Summary);
-            if (speed.Bound == "machine" && value is { } v && speed.MostWork < v)
+            if (value is { } v && speed.MostWork < v)
             {
-                reasons.Add($"Runs here stop gaining {c.MostWorkGainPct:0}% throughput a berth past {speed.MostWork}, and the slowdown is the machine's.");
-                value = speed.MostWork;
+                if (speed.KneeBound == "machine")
+                {
+                    reasons.Add($"Runs here stop gaining {c.MostWorkGainPct:0}% throughput a berth past {speed.MostWork}, and the slowdown there is the machine's.");
+                    value = speed.MostWork;
+                }
+                else if (speed.KneeBound == "model")
+                    reasons.Add($"Throughput here flattens past {speed.MostWork}, but the step that flattens it is model time, which fewer berths here would not fix.");
             }
         }
         foreach (var cl in ceilings.Where(x => !x.Qa))
@@ -423,24 +432,42 @@ public static class MachineLimits
             : ago.TotalDays < 1 ? $"{(int)ago.TotalHours}h ago" : $"{(int)ago.TotalDays}d ago";
     }
 
-    /// <summary>The longest run of consecutive samples (no gap over two minutes) where <paramref name="bad"/> holds.</summary>
-    private static (int Length, int MinBusy, DateTime At)? Runs(List<MachineLoadSample> s, Func<MachineLoadSample, bool> bad, int atLeast)
+    /// <summary>
+    /// The memory ceiling: the fewest berths at which this machine was short of memory often, not
+    /// once. Counted per busy count over the week, as a share of that count's minutes, because one
+    /// stretch of pressure says what one run did that hour - a big build, a simulator - and capping a
+    /// machine for a week at one below it read a single quarter-hour as the machine's size. A minute
+    /// is short when macOS or Windows says pressure is critical, or when swap grew while available
+    /// memory was under the floor; swap growing with memory to spare is the system tidying up.
+    /// </summary>
+    public static Ceiling? MemoryCeiling(IReadOnlyList<MachineLoadSample> recent, MachineLimitsConfig c)
     {
-        (int, int, DateTime)? best = null;
-        var start = -1;
-        for (var i = 0; i <= s.Count; i++)
+        var floorMb = c.ReserveGbMin * 1024;
+        var marked = new List<(int Busy, bool Warn, bool Hard)>();
+        for (var i = 0; i < recent.Count; i++)
         {
-            var ok = i < s.Count && bad(s[i]) && (start < 0 || (s[i].At - s[i - 1].At).TotalMinutes <= 2);
-            if (ok) { if (start < 0) start = i; continue; }
-            if (start >= 0)
-            {
-                var len = i - start;
-                if (len >= atLeast && (best is null || len > best.Value.Item1))
-                    best = (len, s.Skip(start).Take(len).Min(x => x.Busy), s[start].At);
-                start = i < s.Count && bad(s[i]) ? i : -1;
-            }
+            var s = recent[i];
+            if (s.Busy <= 0) continue;
+            var swapping = false;
+            if (i >= 5 && s.SwapUsedMb is { } b && recent[i - 5].SwapUsedMb is { } a
+                && (s.At - recent[i - 5].At).TotalMinutes <= 7 && b - a >= 256
+                && s.MemAvailMb is { } avail && avail < floorMb)
+                swapping = true;
+            marked.Add((s.Busy, s.Pressure >= MachinePressure.Warn, s.Pressure >= MachinePressure.Critical || swapping));
         }
-        return best;
+        foreach (var g in marked.GroupBy(m => m.Busy).Where(g => g.Count() >= LevelMinutes).OrderBy(g => g.Key))
+        {
+            var n = g.Count();
+            var hard = 100.0 * g.Count(m => m.Hard) / n;
+            var warn = 100.0 * g.Count(m => m.Warn) / n;
+            if (hard >= c.CriticalSharePct)
+                return new(Math.Max(1, g.Key - 1), $"With {g.Key} berth(s) busy, memory was critical or swapping under {c.ReserveGbMin:0.#}GB free "
+                    + $"in {hard:0}% of {n} minutes this week ({c.CriticalSharePct:0}% allowed).");
+            if (warn >= c.WarnSharePct)
+                return new(Math.Max(1, g.Key - 1), $"With {g.Key} berth(s) busy, memory pressure was at warning or worse "
+                    + $"in {warn:0}% of {n} minutes this week ({c.WarnSharePct:0}% allowed).");
+        }
+        return null;
     }
 }
 
@@ -517,15 +544,25 @@ public class MachineLimitsService
 
         var list = machines.Select(m =>
         {
-            var mine = samples.Where(s => Same(s.Place, m.Place)).ToList();
-            var invRow = inventories.LastOrDefault(i => Same(i.Place, m.Place));
+            var rows = inventories.Where(i => Same(i.Place, m.Place)).ToList();
+            // A place's record is this machine's only from when it became this machine: the board
+            // host moved, or a worker host's name was given to another computer.
+            var (from, before) = MachineSince(rows);
+            bool Mine(DateTime at) => from is not { } f || at >= f;
+            var mine = samples.Where(s => Same(s.Place, m.Place) && Mine(s.At)).ToList();
+            var invRow = rows.LastOrDefault();
             var inv = MachineInventoryStore.Read(invRow);
-            var cap = capacity.Where(s => Same(s.Place, m.Place)).ToList();
+            var cap = capacity.Where(s => Same(s.Place, m.Place) && Mine(s.At)).ToList();
             int? BusyAt(DateTime t) =>
                 cap.Where(s => Math.Abs((s.At - t).TotalMinutes) <= 2).OrderBy(s => Math.Abs((s.At - t).Ticks)).Select(s => (int?)s.Busy).FirstOrDefault();
-            var timeouts = timeoutRows.Where(x => PlaceOfComment(x.Body) is { } p && Same(p, m.Place)).Select(x => x.CreatedAt).ToList();
+            var timeouts = timeoutRows.Where(x => PlaceOfComment(x.Body) is { } p && Same(p, m.Place) && Mine(x.CreatedAt)).Select(x => x.CreatedAt).ToList();
             var s = MachineLimits.Suggest(m.Place, m.Workers, m.Qa, m.Max, inv, mine, timeouts, BusyAt,
-                runs.Where(r => Same(r.Place, m.Place)).ToList(), c, now);
+                runs.Where(r => Same(r.Place, m.Place) && Mine(r.Start)).ToList(), c, now);
+            if (from is { } since0 && since0 > since && before is not null)
+            {
+                var note = $"Only the minutes since {since0:yyyy-MM-dd HH:mm} UTC are read: before then this place was another machine ({Describe(before)}).";
+                s = s with { Workers = s.Workers with { Reasons = s.Workers.Reasons.Prepend(note).ToList() } };
+            }
             var last = mine.LastOrDefault();
             return new
             {
@@ -533,7 +570,7 @@ public class MachineLimitsService
                 inventory = inv,
                 inventorySince = invRow?.FirstSeen,
                 inventorySeen = invRow?.LastSeen,
-                history = inventories.Where(i => Same(i.Place, m.Place)).Select(i => new { i.FirstSeen, i.LastSeen, report = MachineInventoryStore.Read(i) }),
+                history = rows.Select(i => new { i.FirstSeen, i.LastSeen, report = MachineInventoryStore.Read(i) }),
                 load = last,
                 samples = mine.Count,
                 workers = s.Workers,
@@ -546,6 +583,38 @@ public class MachineLimitsService
     }
 
     private static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// When the machine behind a place's latest inventory started reporting there, and the different
+    /// machine that reported before it - or nulls when every row is the one machine. Rows split on
+    /// any change at all (a tool version, Docker not read that hour), so two rows are different
+    /// machines only when a hardware field both name disagrees: a report with a field missing is
+    /// still the same computer.
+    /// </summary>
+    public static (DateTime? Since, MachineInventory? Before) MachineSince(IReadOnlyList<MachineInventory> rows)
+    {
+        var ordered = rows.OrderBy(r => r.FirstSeen).ToList();
+        if (ordered.Count == 0) return (null, null);
+        var last = ordered[^1];
+        for (var i = ordered.Count - 2; i >= 0; i--)
+            if (!SameMachine(ordered[i], last)) return (ordered[i + 1].FirstSeen, ordered[i]);
+        return (null, null);
+    }
+
+    public static bool SameMachine(MachineInventory a, MachineInventory b)
+    {
+        static bool Agree<T>(T? x, T? y) => x is null || y is null || EqualityComparer<T>.Default.Equals(x, y);
+        static bool AgreeText(string? x, string? y) =>
+            string.IsNullOrWhiteSpace(x) || string.IsNullOrWhiteSpace(y) || string.Equals(x, y, StringComparison.OrdinalIgnoreCase);
+        return AgreeText(a.Os, b.Os) && AgreeText(a.Arch, b.Arch) && AgreeText(a.CpuModel, b.CpuModel)
+            && Agree(a.RamMb, b.RamMb) && Agree(a.PhysicalCores, b.PhysicalCores);
+    }
+
+    private static string Describe(MachineInventory r) =>
+        string.Join(", ", new[]
+        {
+            r.Os, r.RamMb is { } mb ? $"{mb / 1024.0:0.#}GB" : null, r.PhysicalCores is { } pc ? $"{pc} cores" : null,
+        }.Where(x => !string.IsNullOrWhiteSpace(x)));
 
     private static int BoardWorkers(IReadOnlyDictionary<string, JsonElement> g) =>
         g.TryGetValue("heartbeatWorkers", out var w) && w.ValueKind == JsonValueKind.Number

@@ -117,11 +117,23 @@ Docker's VM is given - at Docker Desktop's default of half the RAM, 24GB, that i
 worker count. Confidence: low.
 
 **B. Learned from the machine's own minutes** - once there are enough samples (for example 6 hours
-of busy minutes spread over at least 3 different busy counts). For each busy count n, take the p90
-CPU and the p10 available memory over the minutes at n; fit each as a straight line in n (a berth
-costs about this much CPU and this much memory here); suggested = the largest n where CPU stays
-under 85% and available memory above the reserve, held to twice the busiest count seen (a straight
-line is only trusted a little past where it was drawn). QA leases are learned the same way from
+of busy minutes spread over at least 3 different busy counts). For each busy count n, take the
+median CPU and the p10 available memory over the minutes at n; fit each as a straight line in n (a
+berth costs about this much CPU and this much memory here); suggested = the largest n where CPU
+stays under 85% and available memory above `reserveGbMin` (4GB), held to twice the busiest count
+seen (a straight line is only trusted a little past where it was drawn).
+
+CPU is read at its median because it is shared out: a build pegs every core for a minute and the
+others slow and carry on, so a p90 reads 100% at every count on any machine that builds, and its
+line passed 85% at none. Memory keeps its low tail, because running out is not shared out. It is
+set against the floor alone, not the 15% reserve rule A uses: available memory already leaves out
+what the system is using, and on a 56GB machine the 8.4GB reserve sat above what a single berth left
+in its worst minutes, so the line crossed it before the first berth.
+
+Only the place's minutes since it became the machine it is now are read, for every rule and the
+run speed: the inventory rows say when a hardware field changed (`MachineSince`; a report with a
+field missing is still the same machine). After the board host moved, two weeks of the old
+machine's minutes otherwise stood in the new one's record. QA leases are learned the same way from
 Docker's memory on the minutes it was read, against how many stack phases were running. Fitting
 host memory per phase is left for later: the samples record the phases, so it needs no new data.
 
@@ -133,12 +145,20 @@ user asked for -
 - *each ticket fastest*: where time per turn passes 2x its solo value -
 
 each marked "machine-bound" or "model-bound" by which part grew. Only a machine-bound knee may
-lower B's number.
+lower B's number, and that is asked of the one step where the gain fell short (`KneeBound`), not of
+the curve end to end: a curve whose machine time grows throughout can still flatten at one step
+because the model was slow that week, and fewer berths would not have fixed that step.
 
 **C. Ceilings from warning signs** - each caps A and B, whatever they say, at one below the busy
 count it happened at, for 7 days after the last time it happened:
 
-- swap growing for 5+ minutes, or pressure at warn/critical (macOS) for 5+ minutes;
+- memory short often at one busy count: of that count's minutes in the last week (at least 20 of
+  them), 10% or more critical (`criticalSharePct`) or 25% or more at warning or worse
+  (`warnSharePct`). The cap is one below the fewest berths where that holds. A minute is critical
+  when the OS says so (macOS's level; under 5% of RAM free on Windows), or when swap grew 256MB in
+  five minutes while under the 4GB floor was free - swap growing with memory to spare is the system
+  tidying up, and is no sign. This used to be any five minutes in a row, once: one run's big build
+  then capped a 48GB machine at one berth for a week;
 - a setup or install timeout on that host (`pnpm install` hitting its limit, the case of 11-11);
 - Docker memory in use above 90% of its limit during QA (caps QA slots);
 - the worktree drive under 20GB free (caps at the current busy count and says why).

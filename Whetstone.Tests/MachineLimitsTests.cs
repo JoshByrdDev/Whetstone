@@ -244,22 +244,43 @@ public class MachineLimitsTests : IDisposable
     [Fact]
     public void Learning_finds_where_cpu_would_pass_its_ceiling()
     {
-        // p90 is about 4 over the middle; 24 + 15n passes 85% a little past 4.
+        // The median: 20 + 15n passes 85% a little past 4.
         var samples = Minutes(n => 20 + 15 * n, _ => 20000);
         var (value, conf, why) = MachineLimits.FromLoad(samples, null, Cfg, 8);
         Assert.Equal(4, value);
         Assert.Equal("medium", conf);
-        Assert.Contains(why, w => w.StartsWith("CPU (p90) rises"));
+        Assert.Contains(why, w => w.StartsWith("CPU (median) rises"));
+    }
+
+    [Fact]
+    public void A_machine_whose_builds_peg_the_cpu_is_not_read_as_full_at_one()
+    {
+        // Every count has its minutes at 100% (a build), but the middle of them is half used and
+        // rises slowly. A p90 read 100% everywhere and put the line past the ceiling at none.
+        var samples = Minutes(n => 40 + 8 * n, _ => 20000);
+        foreach (var s in samples.Where((_, i) => i % 5 == 0)) s.CpuPct = 100;
+        var (value, _, _) = MachineLimits.FromLoad(samples, null, Cfg, 10);
+        Assert.True(value >= 4, $"suggested {value}");
     }
 
     [Fact]
     public void Learning_finds_where_memory_would_reach_the_reserve()
     {
-        // 32GB: reserve max(4, 4.8) = 4.8GB. Available falls 4GB a berth from 24GB: reaches it near 4.8.
+        // Available falls 4GB a berth from 24GB: reaches the 4GB floor at 5. The floor alone, not a
+        // share of the machine's memory, because available memory already leaves the system out.
         var samples = Minutes(_ => 30, n => (long)((24 - 4 * n) * 1024));
         var (value, _, why) = MachineLimits.FromLoad(samples, null, Cfg, 8);
-        Assert.Equal(4, value);
-        Assert.Contains(why, w => w.Contains("reserve"));
+        Assert.Equal(5, value);
+        Assert.Contains(why, w => w.Contains("4GB free at"));
+    }
+
+    [Fact]
+    public void A_big_machine_is_not_full_before_its_first_berth()
+    {
+        // 56GB: the old 15% reserve was 8.4GB, above what one berth leaves in its worst minutes,
+        // so the line crossed it at none. Against the 4GB floor, 7.5GB falling 0.5GB a berth reaches it at 7.
+        var samples = Minutes(_ => 30, n => (long)((7.5 - 0.5 * n) * 1024), totalMb: 56 * 1024);
+        Assert.Equal(7, MachineLimits.FromLoad(samples, null, Cfg, 10).Value);
     }
 
     [Fact]
@@ -299,38 +320,67 @@ public class MachineLimitsTests : IDisposable
 
     private static int? NoBusy(DateTime _) => null;
 
-    [Fact]
-    public void Five_minutes_of_memory_pressure_caps_one_below_the_berths_busy()
+    /// <summary>Minutes at one busy count, the first <paramref name="bad"/> of them made bad by <paramref name="make"/>.</summary>
+    private static List<MachineLoadSample> Level(int busy, int minutes, int bad, Action<MachineLoadSample, int> make, DateTime? from = null)
     {
-        var samples = Enumerable.Range(0, 8).Select(i => new MachineLoadSample
+        var at = from ?? Now.AddDays(-2);
+        return Enumerable.Range(0, minutes).Select(i =>
         {
-            At = Now.AddHours(-2).AddMinutes(i), Busy = i < 6 ? 5 : 1, Pressure = i < 6 ? MachinePressure.Warn : MachinePressure.Normal,
+            var s = new MachineLoadSample { At = at.AddMinutes(i), Busy = busy, Pressure = MachinePressure.Normal, MemAvailMb = 20000, SwapUsedMb = 1000 };
+            if (i < bad) make(s, i);
+            return s;
         }).ToList();
-        var c = Assert.Single(MachineLimits.Ceilings(samples, Array.Empty<DateTime>(), NoBusy, Cfg, Now));
-        Assert.Equal(4, c.Cap);
-        Assert.Contains("6 minutes with 5 berth(s)", c.Why);
     }
 
     [Fact]
-    public void A_pressure_blip_is_not_a_ceiling()
+    public void Pressure_through_a_good_share_of_a_counts_minutes_caps_one_below_it()
     {
-        var samples = Enumerable.Range(0, 8).Select(i => new MachineLoadSample
-        {
-            At = Now.AddHours(-2).AddMinutes(i), Busy = 5, Pressure = i == 3 ? MachinePressure.Critical : MachinePressure.Normal,
-        }).ToList();
+        var samples = Level(2, 100, 5, (s, _) => s.Pressure = MachinePressure.Warn)
+            .Concat(Level(5, 60, 20, (s, _) => s.Pressure = MachinePressure.Warn, Now.AddDays(-1))).ToList();
+        var c = Assert.Single(MachineLimits.Ceilings(samples, Array.Empty<DateTime>(), NoBusy, Cfg, Now));
+        Assert.Equal(4, c.Cap);
+        Assert.Contains("With 5 berth(s) busy", c.Why);
+        Assert.Contains("33% of 60 minutes", c.Why);
+    }
+
+    [Fact]
+    public void One_stretch_of_pressure_is_not_the_machines_size()
+    {
+        // Twenty minutes at warning with one run going, in a week of them - what one run did one hour.
+        var samples = Level(1, 400, 20, (s, _) => s.Pressure = MachinePressure.Warn);
+        Assert.Empty(MachineLimits.Ceilings(samples, Array.Empty<DateTime>(), NoBusy, Cfg, Now));
+        // A blip at critical, likewise.
+        Assert.Empty(MachineLimits.Ceilings(Level(5, 40, 1, (s, _) => s.Pressure = MachinePressure.Critical), Array.Empty<DateTime>(), NoBusy, Cfg, Now));
+    }
+
+    [Fact]
+    public void Critical_pressure_needs_a_smaller_share_than_warning()
+    {
+        var samples = Level(3, 100, 12, (s, _) => s.Pressure = MachinePressure.Critical);
+        Assert.Equal(2, Assert.Single(MachineLimits.Ceilings(samples, Array.Empty<DateTime>(), NoBusy, Cfg, Now)).Cap);
+    }
+
+    [Fact]
+    public void Swap_growing_with_memory_to_spare_is_no_sign()
+    {
+        var samples = Level(4, 60, 60, (s, i) => s.SwapUsedMb = 1000 + i * 100);
         Assert.Empty(MachineLimits.Ceilings(samples, Array.Empty<DateTime>(), NoBusy, Cfg, Now));
     }
 
     [Fact]
-    public void Growing_swap_caps_below_its_busy_count()
+    public void Swap_growing_under_the_floor_caps_below_its_busy_count()
     {
-        var samples = Enumerable.Range(0, 7).Select(i => new MachineLoadSample
-        {
-            At = Now.AddHours(-1).AddMinutes(i), Busy = 4, SwapUsedMb = 1000 + i * 100,
-        }).ToList();
+        var samples = Level(4, 60, 60, (s, i) => { s.SwapUsedMb = 1000 + i * 100; s.MemAvailMb = 2000; });
         var c = Assert.Single(MachineLimits.Ceilings(samples, Array.Empty<DateTime>(), NoBusy, Cfg, Now));
         Assert.Equal(3, c.Cap);
-        Assert.StartsWith("Swap grew 500MB", c.Why);
+        Assert.Contains("swapping under 4GB free", c.Why);
+    }
+
+    [Fact]
+    public void A_machine_short_of_memory_with_one_run_is_held_at_one()
+    {
+        var samples = Level(1, 200, 120, (s, _) => s.Pressure = MachinePressure.Critical);
+        Assert.Equal(1, Assert.Single(MachineLimits.Ceilings(samples, Array.Empty<DateTime>(), NoBusy, Cfg, Now)).Cap);
     }
 
     [Fact]
@@ -426,6 +476,24 @@ public class MachineLimitsTests : IDisposable
     }
 
     [Fact]
+    public void A_knee_the_model_made_does_not_lower_a_machine_bound_curve()
+    {
+        // Machine time grows steadily, so the curve is machine-bound end to end; but the one step
+        // where throughput flattens (1 -> 2 others) is the model's, slow that week.
+        var model = new[] { 15.0, 15, 23, 11, 11 };
+        var speed = MachineLimits.Speed(Runs(4, k => model[k], k => 2 + 0.7 * k), Cfg)!;
+        Assert.Equal("machine", speed.Bound);
+        Assert.Equal(2, speed.MostWork);
+        Assert.Equal("model", speed.KneeBound);
+
+        var inv = new MachineInventoryReport(PhysicalCores: 16, RamMb: 64 * 1024);
+        var s = MachineLimits.Suggest("bravo-host", 3, 1, 8, inv, Array.Empty<MachineLoadSample>(), Array.Empty<DateTime>(), NoBusy,
+            Runs(4, k => model[k], k => 2 + 0.7 * k), Cfg, Now);
+        Assert.Equal(8, s.Workers.Suggested);
+        Assert.Contains(s.Workers.Reasons, r => r.Contains("model time, which fewer berths here would not fix"));
+    }
+
+    [Fact]
     public void Both_speed_points_are_found()
     {
         // Time per turn doubles at 3 others; throughput 1, 1.6, 2.0, 2.0, 2.0.
@@ -439,15 +507,74 @@ public class MachineLimitsTests : IDisposable
     public void A_ceiling_outranks_what_was_learned()
     {
         var samples = Minutes(n => 20 + 15 * n, _ => 20000);
-        samples.AddRange(Enumerable.Range(0, 6).Select(i => new MachineLoadSample
+        samples.AddRange(Enumerable.Range(0, 30).Select(i => new MachineLoadSample
         {
-            Place = "bravo-host", At = Now.AddHours(-1).AddMinutes(i), Busy = 3, Pressure = MachinePressure.Critical, CpuPct = 70,
+            Place = "bravo-host", At = Now.AddHours(-1).AddMinutes(i), Busy = 3, Pressure = MachinePressure.Critical, CpuPct = 65,
         }));
         var s = MachineLimits.Suggest("bravo-host", 6, 2, 8, null, samples, Array.Empty<DateTime>(), NoBusy, Array.Empty<RunTiming>(), Cfg, Now);
         Assert.Equal(2, s.Workers.Suggested);
         Assert.Equal("ceiling", s.Workers.Basis);
         Assert.Equal("high", s.Workers.Confidence);
         Assert.Equal(6, s.Workers.Set);
+    }
+
+    // ---- A place that changed machines ----
+
+    private static MachineInventory Inv(DateTime first, long? ram, int? cores, string? os) =>
+        new() { Place = CapacityPlaces.Board, FirstSeen = first, LastSeen = first.AddHours(1), RamMb = ram, PhysicalCores = cores, Os = os };
+
+    [Fact]
+    public void A_place_that_became_another_machine_reads_from_when_it_did()
+    {
+        var moved = Now.AddDays(-5);
+        var rows = new[]
+        {
+            Inv(Now.AddDays(-12), 16188, 6, "Windows"),
+            Inv(Now.AddDays(-11), 16188, 6, "Windows"),
+            Inv(moved, 49152, 15, "macOS"),
+            Inv(Now.AddDays(-2), 49152, 15, "macOS"),
+        };
+        var (since, before) = MachineLimitsService.MachineSince(rows);
+        Assert.Equal(moved, since);
+        Assert.Equal(16188, before!.RamMb);
+    }
+
+    [Fact]
+    public void A_report_with_a_field_missing_is_still_the_same_machine()
+    {
+        var rows = new[]
+        {
+            Inv(Now.AddDays(-12), null, null, null),
+            Inv(Now.AddDays(-11), 56980, 12, "Windows"),
+            Inv(Now.AddDays(-10), 56980, null, "Windows"),
+            Inv(Now.AddDays(-2), 56980, 12, "Windows"),
+        };
+        Assert.Equal((null, null), MachineLimitsService.MachineSince(rows));
+    }
+
+    [Fact]
+    public async Task The_route_leaves_out_what_the_previous_machine_measured()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "whetstone-tests", Guid.NewGuid().ToString("n"));
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "config.json"), new JsonObject { ["heartbeatWorkers"] = 3 }.ToJsonString());
+        var moved = Now.AddDays(-4);
+        using (var db = Db())
+        {
+            await MachineInventoryStore.RecordAsync(db, CapacityPlaces.Board, new MachineInventoryReport(PhysicalCores: 6, RamMb: 16 * 1024), Now.AddDays(-10));
+            await MachineInventoryStore.RecordAsync(db, CapacityPlaces.Board, new MachineInventoryReport(PerfCores: 4, EffCores: 6, PhysicalCores: 10, RamMb: 48 * 1024), moved);
+            // The old machine was short of memory at every minute it ran anything.
+            db.MachineLoadSamples.AddRange(Level(1, 200, 200, (s, _) => s.Pressure = MachinePressure.Critical, Now.AddDays(-6))
+                .Select(s => { s.Place = CapacityPlaces.Board; return s; }));
+            await db.SaveChangesAsync();
+        }
+        using var read = Db();
+        var svc = new MachineLimitsService(read, new ProjectRegistry(new DashboardPaths(root)));
+        var json = System.Text.Json.JsonSerializer.SerializeToNode(await svc.ReadAsync(Now), new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!;
+        var board = json["machines"]!.AsArray()[0]!;
+        Assert.Equal(0, board["samples"]!.GetValue<int>());
+        Assert.Equal(6, board["workers"]!["suggested"]!.GetValue<int>());   // the Mac's hardware, uncapped
+        Assert.StartsWith("Only the minutes since", board["workers"]!["reasons"]!.AsArray()[0]!.GetValue<string>());
     }
 
     // ---- The route's reading, and the switch ----
