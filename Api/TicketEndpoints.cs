@@ -1724,7 +1724,34 @@ public static class TicketEndpoints
             var r = await svc.SetReviewHeadsAsync(id, heads);
             return r is null ? Results.NotFound() : Results.Ok(new { repos = r.Repos, reviewedAt = r.ReviewedAtSha });
         });
+
+        // Ask origin now where the branch under review is - the drawer's, when a review is opened -
+        // rather than waiting for the watcher's next pass (ReviewHeadWatcher). Records HeadSha only;
+        // whether a push is worth another pass stays the owner's move. Asked at most once in
+        // CheckOriginEvery per ticket, so a drawer opened and closed repeatedly is one ls-remote.
+        app.MapPost("/api/tickets/{id:int}/review/check-origin", async (
+            int id, TicketService svc, ReviewHeadWatcher watcher, CancellationToken ct) =>
+        {
+            var target = await svc.GetReviewTargetAsync(id);
+            if (target is null) return Results.NotFound(new { error = "This ticket reviews no branch." });
+            var moved = false;
+            if (target.HeadCheckedAt is not { } last || DateTime.UtcNow - last >= CheckOriginEvery)
+            {
+                if (await watcher.CheckAsync(id, svc, ct) is { } checkedNow)
+                    (target, moved) = checkedNow;
+            }
+            return Results.Ok(new
+            {
+                moved,
+                headSha = target.HeadSha,
+                reviewedAtSha = target.ReviewedAtSha,
+                headCheckedAt = target.HeadCheckedAt,
+            });
+        });
     }
+
+    /// <summary>The shortest gap between two of the drawer's own asks of origin for one ticket.</summary>
+    private static readonly TimeSpan CheckOriginEvery = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Parse an enum name, treating null/blank as <paramref name="fallback"/> rather than as an

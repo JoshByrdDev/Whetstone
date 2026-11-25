@@ -1626,6 +1626,9 @@ function rowStatus(t: TicketSummary): string {
       // it — which is the distinction this track needs no extra phase to carry, because the
       // submitted stamp already knows it (see ReviewTarget.SubmittedAt).
       if (t.track !== 'Review') return PHASE_LABEL[t.phase];
+      // Origin has moved past what the pass read (ReviewHeadWatcher): the one state here that asks
+      // the owner for something new - another pass - whichever side the ball was on.
+      if (t.reviewMoved) return 'author pushed';
       if (t.reviewSubmitted) return 'sent · awaiting dev';
       return t.reviewCommentCount
         ? `${t.reviewCommentCount} staged`

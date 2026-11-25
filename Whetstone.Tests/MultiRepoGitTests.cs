@@ -375,6 +375,43 @@ public class MultiRepoGitTests : IDisposable
             PrDescription.Compose(t, "What it does.", null, "AB#1234", Array.Empty<string>()));
     }
 
+    // ---- where origin says a branch under review is (ReviewHeadWatcher) ----------------------
+
+    [Fact]
+    public async Task Origin_names_the_branch_s_head_in_each_repo_under_review_that_has_it_and_follows_a_rewrite()
+    {
+        const string theirs = "someone/theirs";
+        var api = Path.Combine(_project, "alpha-api");
+        Git(api, "checkout", "-q", "-b", theirs);
+        Commit(api, "feature.txt", "their change");
+        Git(api, "push", "-q", "origin", theirs);
+        var first = Head(api);
+        var target = new ReviewTarget { SourceBranch = theirs, Repos = "alpha-web, alpha-api" };
+
+        // alpha-web is under review but has no such branch on origin: left out, not guessed.
+        Assert.Equal(new[] { ("alpha-api", first) }, await _svc.ReviewHeadsOnOriginAsync("alpha", target));
+
+        // A rewrite - amended and force pushed - is just a different head to origin.
+        Git(api, "commit", "-q", "--amend", "-m", "their change, again");
+        Git(api, "push", "-q", "--force", "origin", theirs);
+        var second = Head(api);
+        Assert.NotEqual(first, second);
+        Assert.Equal(new[] { ("alpha-api", second) }, await _svc.ReviewHeadsOnOriginAsync("alpha", target));
+    }
+
+    [Fact]
+    public async Task On_a_project_of_one_origin_s_head_has_no_folder()
+    {
+        Git(_solo, "checkout", "-q", "-b", "someone/theirs");
+        Commit(_solo, "feature.txt", "their change");
+        Git(_solo, "push", "-q", "origin", "someone/theirs");
+
+        var heads = await _svc.ReviewHeadsOnOriginAsync("solo", new ReviewTarget { SourceBranch = "someone/theirs" });
+        Assert.Equal(new[] { ("", Head(_solo)) }, heads);
+    }
+
+    private static string Head(string dir) => Run(dir, "rev-parse", "HEAD").Output.Trim();
+
     // ---- fixture ----------------------------------------------------------------------------
 
     /// <summary>The ticket's workspace as data/worker-repos.ps1 makes it: the branch in each writable repo, the read-only one detached.</summary>

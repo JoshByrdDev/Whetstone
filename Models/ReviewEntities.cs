@@ -73,6 +73,26 @@ public class ReviewTarget
     /// </summary>
     public string? HeadSha { get; set; }
 
+    /// <summary>
+    /// What the pass before this one read: <see cref="ReviewedAtSha"/> as it stood when the ticket was
+    /// last claimed into <see cref="TicketPhase.PeerReviewing"/>. Null before a second pass.
+    /// <para>
+    /// Its own column because <see cref="ReviewedAtSha"/> is overwritten before a later pass reads
+    /// it: on a project of several repos the worker records the commits it checked out before the
+    /// agent starts, so "diff from what the last pass read" taken from that column compares HEAD
+    /// with itself and the reviewer sees no change. A pass that reads this one instead sees what the
+    /// author did since - and can tell a push on top from a rewrite, where the old commit is no
+    /// longer in the branch.
+    /// </para>
+    /// </summary>
+    public string? PreviousReviewedAtSha { get; set; }
+
+    /// <summary>
+    /// When the board last asked origin where the branch is (<see cref="Services.ReviewHeadWatcher"/>),
+    /// which is what keeps <see cref="HeadSha"/> current between passes. Null when it never has.
+    /// </summary>
+    public DateTime? HeadCheckedAt { get; set; }
+
     /// <summary>What the reviewer concluded. Proposed by a run, and only ever confirmed by a human.</summary>
     public ReviewVerdict? Verdict { get; set; }
 
@@ -239,5 +259,36 @@ public static class ReviewRepos
         if (heads.Count == 1 && heads[0].Dir.Length == 0) return heads[0].Sha;
         var hit = heads.FirstOrDefault(h => string.Equals(h.Dir, repo.Trim(), StringComparison.OrdinalIgnoreCase));
         return hit.Sha;
+    }
+
+    /// <summary>
+    /// <see cref="ReviewTarget.HeadSha"/> after the board has asked origin where the branch is, in the
+    /// shape <see cref="ReviewTarget.ReviewedAtSha"/> has so the two compare: a bare sha on a project
+    /// of one, <c>dir@sha</c> per repo under review on a project of several.
+    /// <para>
+    /// A repo origin said nothing about - the branch deleted there, or the call failed - keeps the
+    /// head it had: an absent answer is not evidence of a push. Only the repos under review are
+    /// written; one the author has since pushed the branch to joins at the next pass, which finds it.
+    /// </para>
+    /// </summary>
+    public static string? WithOriginHeads(string? current, string? repos,
+        IReadOnlyList<(string Dir, string Sha)> found, bool multiRepo)
+    {
+        if (!multiRepo)
+            return found.FirstOrDefault(f => !string.IsNullOrWhiteSpace(f.Sha)).Sha?.Trim() ?? current;
+
+        var had = QaCommits.Parse(current).Where(h => h.Dir.Length > 0)
+            .GroupBy(h => h.Dir, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Sha, StringComparer.OrdinalIgnoreCase);
+        var now = found.Where(f => !string.IsNullOrWhiteSpace(f.Dir) && !string.IsNullOrWhiteSpace(f.Sha))
+            .GroupBy(f => f.Dir.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Sha.Trim(), StringComparer.OrdinalIgnoreCase);
+        var dirs = Parse(repos) is { Count: > 0 } named ? named : now.Keys.ToList();
+
+        var heads = dirs
+            .Select(d => (Dir: d, Sha: now.TryGetValue(d, out var s) ? s : had.TryGetValue(d, out var o) ? o : ""))
+            .Where(h => h.Sha.Length > 0)
+            .ToList();
+        return heads.Count == 0 ? current : QaCommits.Format(heads);
     }
 }

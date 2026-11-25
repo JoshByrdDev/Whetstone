@@ -283,3 +283,9 @@ export const requestPrototypeScreens = (id: number, screens: { name: string; wha
     headers: jsonHeaders,
     body: JSON.stringify({ screens, again }),
   }).then(json<PrototypeCaptures>);
+
+// Ask origin now where a review's branch is (ReviewHeadWatcher), rather than waiting for the board's
+// next pass. Records the head only; another pass is still the owner's move. Refused on a QA copy.
+export const checkReviewOrigin = (ticketId: number) =>
+  fetch(`/api/tickets/${ticketId}/review/check-origin`, { method: 'POST' })
+    .then(json<{ moved: boolean; headSha?: string | null; reviewedAtSha?: string | null; headCheckedAt?: string | null }>);

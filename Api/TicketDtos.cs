@@ -70,7 +70,10 @@ public record TicketSummaryDto(
     // "waiting for an iPhone simulator, which only a Mac has" (MachineDevices). Null otherwise.
     string? WaitingForDevice = null,
     // Why a Done ticket needed no work (Ticket.Resolution, by name), for the card's chip. Null otherwise.
-    string? Resolution = null);
+    string? Resolution = null,
+    // A review ticket whose branch has moved on origin since the pass that reviewed it
+    // (ReviewHeadWatcher), so the row can say "author pushed" instead of "sent · awaiting dev".
+    bool ReviewMoved = false);
 
 /// <summary>One thing a ticket is waiting on, resolved as far as it can be.</summary>
 public record BlockerDto(
@@ -168,10 +171,13 @@ public record TicketAttachmentDto(string FileName, string LocalPath, long Bytes,
 /// the same thing is a third column that can be wrong.</param>
 /// <param name="Repos">The repos the branch is in, on a project of several (ReviewTarget.Repos),
 /// in config order; null on a project of one.</param>
+/// <param name="PreviousReviewedAtSha">What the pass before this one read (ReviewTarget.PreviousReviewedAtSha):
+/// where a later pass starts its "what changed since" from. Null before a second pass.</param>
+/// <param name="HeadCheckedAt">When the board last asked origin where the branch is; null when it never has.</param>
 public record ReviewTargetDto(
     string? PrId, string? PrUrl, string SourceBranch, string? TargetBranch, string? PrAuthor,
     string? ReviewedAtSha, string? HeadSha, string? Verdict, DateTime? SubmittedAt, bool Stale,
-    IReadOnlyList<string>? Repos = null);
+    IReadOnlyList<string>? Repos = null, string? PreviousReviewedAtSha = null, DateTime? HeadCheckedAt = null);
 
 /// <summary>
 /// One piece of staged feedback. <paramref name="Stale"/> means the file this points at changed
@@ -361,7 +367,8 @@ public static class TicketMapper
         t.IsBug,
         SliceBranches.OwnBase(t),
         waitingForDevice,
-        t.Resolution?.ToString());
+        t.Resolution?.ToString(),
+        t.ReviewTarget is { } rt && HasMoved(rt.ReviewedAtSha, rt.HeadSha));
 
     private static int HeldForExpansion(Ticket t) =>
         WorkItemScopes.HeldForExpansion(t) ? WorkItemScopes.OpenExpansionCount(t) : 0;
@@ -484,7 +491,7 @@ public static class TicketMapper
     private static ReviewTargetDto? ToReviewTarget(ReviewTarget? r) => r is null ? null : new(
         r.PrId, r.PrUrl, r.SourceBranch, r.TargetBranch, r.PrAuthor,
         r.ReviewedAtSha, r.HeadSha, r.Verdict?.ToString(), r.SubmittedAt,
-        HasMoved(r.ReviewedAtSha, r.HeadSha), ReposOf(r));
+        HasMoved(r.ReviewedAtSha, r.HeadSha), ReposOf(r), r.PreviousReviewedAtSha, r.HeadCheckedAt);
 
     private static IReadOnlyList<string>? ReposOf(ReviewTarget? r) =>
         ReviewRepos.Parse(r?.Repos) is { Count: > 0 } repos ? repos : null;

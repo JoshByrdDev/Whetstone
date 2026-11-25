@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { QaShot, ReviewComment, ReviewSeverity, ReviewVerdict, TicketDetail } from '../types/tickets';
 import * as api from '../api/tickets';
 import { Markdown } from './LearningBrief';
 import { useShotLightbox } from './ShotLightbox';
+import { ago } from './stewardParts';
 
 /**
  * The peer-review drawer: the branch under review, what a run staged against it, and the one action
@@ -66,7 +67,27 @@ export function ReviewPanel({ t, onChanged }: {
   // finding points at, in the sequence QA took it in.
   const { open: openShot, lightbox } = useShotLightbox(t.qaShots);
 
+  // Ask origin where the branch is as the review opens, so a push since the last pass shows here
+  // without waiting for the board's own pass (ReviewHeadWatcher). Only where a person acts on the
+  // review; quiet when it fails - a QA copy refuses it, and the notice below just stays as it was.
+  const watched = !!review && (t.phase === 'NeedsReview' || t.phase === 'Blocked');
+  useEffect(() => {
+    if (!watched) return;
+    let live = true;
+    api.checkReviewOrigin(t.id)
+      .then(r => { if (live && r.moved) onChanged(); })
+      .catch(() => { /* origin unreachable or refused: nothing new to show */ });
+    return () => { live = false; };
+    // Once per ticket opened, not on every reload the check itself causes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t.id, watched]);
+
   if (!review) return null;
+
+  // Another pass of the branch as origin has it now. The same backward move the phase list offers,
+  // with the reason written for the owner: which commit was read and where the branch is.
+  const reReview = () => run(() => api.transitionTicket(t.id, 'NeedsPeerReview',
+    `The author pushed since the last pass: origin is at ${short(review.headSha)}, and the review read ${short(review.reviewedAtSha)}.`));
 
   const comments = t.reviewComments ?? [];
   // Dismissed comments stay in the list but sit at the bottom, struck through. Kept rather than
@@ -138,17 +159,36 @@ export function ReviewPanel({ t, onChanged }: {
               </a>
             )}
             {short(review.reviewedAtSha) && <span>read at {short(review.reviewedAtSha)}</span>}
+            {review.headCheckedAt && !review.stale && (
+              <span title="When the board last asked origin where this branch is">
+                origin checked {ago(review.headCheckedAt)}
+              </span>
+            )}
           </div>
 
           {/* The author has pushed since the pass that wrote these comments. Said once, here, rather
               than only as a badge per comment: the useful action is "review it again", and that is a
-              decision about the ticket rather than about any one finding. */}
+              decision about the ticket rather than about any one finding - so the button is here too,
+              where the gate is. Elsewhere (a pass running, a block) the notice is enough. */}
           {review.stale && (
-            <p className="text-[11px] leading-snug text-amber-400/90 pt-0.5">
-              The branch has moved since this was reviewed (origin is at {short(review.headSha)}).
-              The line numbers below describe {short(review.reviewedAtSha)} — send this ticket back
-              for another pass before relying on them.
-            </p>
+            <div className="flex items-start gap-3 pt-0.5 max-sm:flex-col">
+              <p className="min-w-0 flex-1 text-[11px] leading-snug text-amber-400/90">
+                The branch has moved since this was reviewed (origin is at {short(review.headSha)}).
+                The line numbers below describe {short(review.reviewedAtSha)} — send this ticket back
+                for another pass before relying on them.
+              </p>
+              {t.phase === 'NeedsReview' && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={reReview}
+                  title="Back to NeedsPeerReview: the next pass reads the branch as origin has it, starting from what changed since this one"
+                  className="orbit-tap shrink-0 text-[12px] px-3 py-1.5 rounded border border-amber-800/70 text-amber-300 hover:border-amber-600 disabled:opacity-40"
+                >
+                  Review it again
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>

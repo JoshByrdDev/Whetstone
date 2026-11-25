@@ -1,3 +1,5 @@
+using Whetstone.Models;
+
 namespace Whetstone.Services;
 
 /// <summary>
@@ -82,6 +84,45 @@ public partial class TicketGitService
             catch (Exception ex)
             {
                 _log.LogWarning(ex, "Could not look for {Branch} in {Repo} of {Project}", name, target.Dir, projectKey);
+            }
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// Where origin says <paramref name="target"/>'s branch is in each repo under review, by
+    /// <c>git ls-remote</c>: no fetch, so nothing local moves, and a peer review's worktrees and
+    /// tracking refs stay what the last pass made them. A repo whose origin does not answer, or has
+    /// no such branch, is left out (<see cref="ReviewRepos.WithOriginHeads"/> keeps what it had).
+    /// On a project of one, the one repo with an empty folder name.
+    /// </summary>
+    public async Task<IReadOnlyList<(string Dir, string Sha)>> ReviewHeadsOnOriginAsync(string projectKey,
+        ReviewTarget target, CancellationToken ct = default)
+    {
+        var cfg = _registry.GetProjectConfig(projectKey);
+        var name = target.SourceBranch?.Trim() ?? "";
+        if (!IsBranchName(name)) return Array.Empty<(string, string)>();
+
+        var under = ReviewRepos.Parse(target.Repos);
+        var repos = TargetsOf(cfg).Where(t => !t.ReadOnly
+            && (!cfg.IsMultiRepo || under.Count == 0 || under.Contains(t.Dir, StringComparer.OrdinalIgnoreCase)));
+
+        var found = new List<(string Dir, string Sha)>();
+        foreach (var repo in repos)
+        {
+            try
+            {
+                if (!IsGitRepo(repo.Path) || !await HasOriginAsync(repo.Path, ct)) continue;
+                var r = await GitAsync(repo.Path, ct, TimeSpan.FromSeconds(30), "ls-remote", "--heads", "origin", $"refs/heads/{name}");
+                if (!r.Ok) continue;
+                var sha = r.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(l => l.Split('\t', 2))
+                    .FirstOrDefault(p => p.Length == 2 && p[1].Trim() == $"refs/heads/{name}")?[0].Trim();
+                if (!string.IsNullOrEmpty(sha)) found.Add((cfg.IsMultiRepo ? repo.Dir : "", sha));
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                _log.LogWarning(ex, "Could not ask origin for {Branch} in {Repo} of {Project}", name, repo.Dir, projectKey);
             }
         }
         return found;

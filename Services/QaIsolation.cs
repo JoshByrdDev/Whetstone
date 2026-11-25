@@ -76,6 +76,7 @@ public sealed class QaIsolation
         R("*", @"^/api/projects/[^/]+/tfvc/sync/?$", "syncing with TFVC"),
         R("POST", @"^/api/projects/[^/]+/stack/(start|stop)/?$", "starting or stopping a docker stack"),
         R("POST", @"^/api/projects/[^/]+/dependencies/refresh/?$", "reading the issue tracker"),
+        R("POST", @"^/api/tickets/\d+/review/check-origin/?$", "asking origin where a branch under review is"),
         // Intake reads a queue in a project's own cloud account. The copy files intake tickets only
         // from the stand-in transport (POST .../intake/standin), which is in this process's memory.
         R("POST", @"^/api/projects/[^/]+/intake/(poll|sources/[^/]+/test)/?$", "reading a project's intake queue"),

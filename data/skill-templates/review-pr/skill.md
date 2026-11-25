@@ -97,7 +97,18 @@ git log --oneline <target>..HEAD
 git diff <target>...HEAD
 ```
 
-**Coming back to a branch you have seen before?** If `review.reviewedAtSha` on the ticket names an earlier commit, read `git diff <thatSha>..HEAD` **first** - that is what has changed since the last pass, and it is where the author has responded to feedback. Then skim the full diff for context. Do not re-litigate the whole branch: the fastest way to make a review worthless to someone is to repeat, in round three, the six things you already said in round one.
+**Coming back to a branch you have seen before?** `review.previousReviewedAtSha` on the ticket names what the last pass read - per repo (`dir@sha`) on a review of several - and is null on a first pass. Start from it, not from `review.reviewedAtSha`: that one is already this pass's commit once it is recorded, by the board before you start on a workspace of several repos or by your own `set_reviewed_commit`, and a diff from it to HEAD is empty. When there is a previous commit, ask each repo under review how the branch got from there to here before reading anything else:
+
+```
+git cat-file -t <previousSha>
+git merge-base --is-ancestor <previousSha> HEAD
+```
+
+- **Both succeed: the author pushed on top.** `git diff <previousSha>..HEAD` is what has changed since the last pass, and it is where they answered the feedback. Read it **first**.
+- **The first succeeds and the second fails: the branch was rewritten** - rebased, amended, force pushed - and a diff from the old commit would be mostly other people's work on the base. Compare the two series instead: `git range-diff <target>..<previousSha> <target>..HEAD` pairs each old commit with its rewritten self and shows what changed inside it. Say in your verdict that the branch was rewritten since the last pass, so the owner knows the comments they already sent may point at lines that moved.
+- **The first fails: the old commit is not on this machine.** Review the whole branch as a first pass would, and say so in your verdict.
+
+Then skim the full diff for context. Do not re-litigate the whole branch: the fastest way to make a review worthless to someone is to repeat, in round three, the six things you already said in round one. `reviewComments` holds what the last pass said; a comment of yours the author has since answered in code is one to say is resolved, not one to raise again.
 
 You are answering one question - **is this change correct, and does it do what its issue asked?** Specifically:
 

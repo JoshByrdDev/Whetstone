@@ -56,6 +56,7 @@ public class QaIsolationTests : IDisposable
     [InlineData("POST", "/api/projects/alpha/stack/start")]
     [InlineData("POST", "/api/projects/alpha/stack/stop")]
     [InlineData("POST", "/api/projects/alpha/dependencies/refresh")]
+    [InlineData("POST", "/api/tickets/7/review/check-origin")]
     [InlineData("POST", "/api/projects/alpha/intake/poll")]
     [InlineData("POST", "/api/projects/alpha/intake/sources/prod/test")]
     [InlineData("POST", "/api/usage/check")]

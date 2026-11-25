@@ -199,7 +199,8 @@ public class TicketService
         var review = await _db.ReviewComments.AsNoTracking().Where(c => ids.Contains(c.TicketId))
             .Select(c => new ReviewComment { Id = c.Id, TicketId = c.TicketId, Status = c.Status }).ToListAsync();
         var targets = await _db.ReviewTargets.AsNoTracking().Where(r => ids.Contains(r.TicketId))
-            .Select(r => new ReviewTarget { TicketId = r.TicketId, SubmittedAt = r.SubmittedAt, SourceBranch = r.SourceBranch, Repos = r.Repos })
+            .Select(r => new ReviewTarget { TicketId = r.TicketId, SubmittedAt = r.SubmittedAt, SourceBranch = r.SourceBranch, Repos = r.Repos,
+                ReviewedAtSha = r.ReviewedAtSha, HeadSha = r.HeadSha })
             .ToDictionaryAsync(r => r.TicketId);
         // Notes are counted where they are kept. Which authors leave a note that wants an answer is
         // HandoffRequirements' rule, applied to the counts rather than said again here in SQL.
@@ -1407,6 +1408,12 @@ public class TicketService
             t.ReviewTarget.UpdatedAt = DateTime.UtcNow;
         }
 
+        // What this pass will compare against: the commits the last pass read, kept before the worker
+        // records this pass's own over them (ReviewTarget.PreviousReviewedAtSha). Only on the claim,
+        // so a run resumed in place keeps the value its first claim took.
+        if (to == TicketPhase.PeerReviewing && from != TicketPhase.PeerReviewing && t.ReviewTarget is { } claimed)
+            claimed.PreviousReviewedAtSha = claimed.ReviewedAtSha;
+
         t.Phase = to;
         t.UpdatedAt = DateTime.UtcNow;
 
@@ -2490,6 +2497,10 @@ public class TicketService
     public Task<TicketTrack?> TrackOfAsync(int ticketId) =>
         _db.Tickets.Where(t => t.Id == ticketId).Select(t => (TicketTrack?)t.Track).FirstOrDefaultAsync();
 
+    /// <summary>The project a ticket is on, or null when there is no such ticket.</summary>
+    public Task<string?> ProjectOfAsync(int ticketId) =>
+        _db.Tickets.Where(t => t.Id == ticketId).Select(t => (string?)t.ProjectKey).FirstOrDefaultAsync();
+
     /// <summary>The branch this ticket is reviewing, or null when it is not a review ticket.</summary>
     public Task<ReviewTarget?> GetReviewTargetAsync(int ticketId) =>
         _db.ReviewTargets.FirstOrDefaultAsync(r => r.TicketId == ticketId);
@@ -2530,6 +2541,50 @@ public class TicketService
         await _db.SaveChangesAsync();
         return r;
     }
+
+    /// <summary>
+    /// Record where origin says the branch under review is now (<see cref="ReviewHeadWatcher"/>).
+    /// Writes <see cref="ReviewTarget.HeadSha"/> only - never what a pass read - so the drawer's
+    /// "the branch has moved" and each staged comment's stale flag light up between passes, not
+    /// only when the next one starts. A move is said once on the ticket, as a system note, so the
+    /// owner sees when the author pushed without having to open the review.
+    /// </summary>
+    /// <returns>The target, and whether origin had moved since the board last looked; null when the ticket reviews nothing.</returns>
+    public async Task<(ReviewTarget Target, bool Moved)?> RecordOriginHeadsAsync(int ticketId,
+        IReadOnlyList<(string Dir, string Sha)> found, bool multiRepo, DateTime? now = null)
+    {
+        var t = await _db.Tickets.Include(x => x.ReviewTarget).Include(x => x.Comments)
+            .FirstOrDefaultAsync(x => x.Id == ticketId);
+        if (t?.ReviewTarget is not { } r) return null;
+
+        var at = now ?? DateTime.UtcNow;
+        var before = r.HeadSha;
+        var after = ReviewRepos.WithOriginHeads(before, r.Repos, found, multiRepo);
+        var moved = !string.IsNullOrWhiteSpace(after) && !string.Equals(before, after, StringComparison.OrdinalIgnoreCase);
+        r.HeadCheckedAt = at;
+        if (moved)
+        {
+            r.HeadSha = after;
+            r.UpdatedAt = at;
+            // Only a move from a head the board knew, and only while it differs from what was
+            // reviewed: a first look before any pass has recorded one is not a push, and origin
+            // coming back to the reviewed commit (a push reverted by force) is the review being
+            // current again, not news.
+            if (!string.IsNullOrWhiteSpace(before)
+                && !string.Equals(after, r.ReviewedAtSha, StringComparison.OrdinalIgnoreCase))
+                t.Comments.Add(new Comment
+                {
+                    Author = AuthorKind.System, Phase = t.Phase, CreatedAt = at,
+                    Body = $"The author pushed: origin/{r.SourceBranch} is now at {ShortHeads(after)}"
+                         + (r.ReviewedAtSha is { Length: > 0 } read ? $", and this review read {ShortHeads(read)}." : "."),
+                });
+        }
+        await _db.SaveChangesAsync();
+        return (r, moved);
+    }
+
+    private static string ShortHeads(string? heads) => string.Join(", ", QaCommits.Parse(heads)
+        .Select(h => h.Dir.Length > 0 ? $"{h.Dir}@{QaCommits.Short(h.Sha)}" : QaCommits.Short(h.Sha)));
 
     /// <summary>
     /// Which repo of a review a comment on <paramref name="filePath"/> is about, and the path

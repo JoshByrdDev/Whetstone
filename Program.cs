@@ -209,6 +209,11 @@ builder.Services.AddSingleton<GitWorktreeService>();
 // Not in a QA copy, nor are the two probes below: nothing a copy runs by itself should be anything
 // but what a request asked for.
 if (!isolation.On) builder.Services.AddHostedService<WorktreeReaper>();
+// Asks origin where each branch under review is, so the author's pushes show between passes
+// (ReviewHeadWatcher). The drawer's check-origin route shares it; a QA copy refuses that route and
+// never runs the pass, because origin is past its folder.
+builder.Services.AddSingleton<ReviewHeadWatcher>();
+if (!isolation.On) builder.Services.AddHostedService(sp => sp.GetRequiredService<ReviewHeadWatcher>());
 // Prunes QA captures and shots of tickets Done long enough, with a size budget behind it
 // (docs/capture-retention.md). Only the data folder, so it runs in a QA copy too.
 builder.Services.AddHostedService<CaptureRetention>();

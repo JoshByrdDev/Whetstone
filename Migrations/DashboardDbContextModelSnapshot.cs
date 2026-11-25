@@ -2427,6 +2427,9 @@ namespace Whetstone.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("HeadCheckedAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("HeadSha")
                         .HasMaxLength(1024)
                         .HasColumnType("TEXT");
@@ -2441,6 +2444,9 @@ namespace Whetstone.Migrations
 
                     b.Property<string>("PrUrl")
                         .HasMaxLength(1024)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PreviousReviewedAtSha")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Repos")

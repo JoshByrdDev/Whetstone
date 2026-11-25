@@ -62,6 +62,10 @@ export interface ReviewTarget {
   submittedAt?: string | null;
   // The author has pushed since the pass that wrote the staged comments.
   stale: boolean;
+  // What the pass before this one read - where a later pass starts "what changed since" from.
+  previousReviewedAtSha?: string | null;
+  // When the board last asked origin where the branch is (ReviewHeadWatcher); null when it never has.
+  headCheckedAt?: string | null;
 }
 
 /** One piece of staged feedback, awaiting the owner's curation. */
@@ -283,6 +287,8 @@ export interface TicketSummary {
   isBug?: boolean;
   // Why it is Done without its work, when it is: not a bug, already fixed, a duplicate, not needed.
   resolution?: Resolution | null;
+  // A review whose branch has moved on origin since the pass that reviewed it: "author pushed".
+  reviewMoved?: boolean;
   // The branch its owner filed it on, when it is not the project's base (a feature branch a set of
   // tickets builds on). Null for almost every ticket. The row's base mark.
   baseBranch?: string | null;
