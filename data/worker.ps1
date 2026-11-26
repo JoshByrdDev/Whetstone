@@ -467,6 +467,33 @@ function Test-TicketBaseOnOrigin {
     return $null
 }
 
+# What a claim holds beside the ticket, as the prompt names it: `ios:simulator` alone, or with its
+# slot and the device that slot means (`ios:simulator` (slot 1, device `Phone B`)). Read from
+# the claim's `held` (ClaimResult.Held); a board that sends none gives the bare names, as before. A
+# stack's slot is not repeated: the Stack slot line already says it.
+function Format-HeldResources {
+    param($Claim)
+    $plain = { param($k) ("$k" -split '@')[0] }
+    $held = @($Claim.held | Where-Object { $_ -and "$($_.resource)" -and "$($_.resource)" -notlike 'ticket:*' })
+    if ($held.Count -eq 0) {
+        return @(@($Claim.leases) | Where-Object { "$_" -and "$_" -notlike 'ticket:*' } | ForEach-Object { "``$(& $plain $_)``" })
+    }
+    return @($held | ForEach-Object {
+        $name = "``$(& $plain $_.resource)``"
+        if ("$($_.device)") { "$name (slot $([int]$_.slot), device ``$($_.device)``)" }
+        elseif ($_.isDevice -eq $true -and [int]$_.slot -gt 0) { "$name (slot $([int]$_.slot), no device set up for it)" }
+        else { $name }
+    })
+}
+
+# The devices a claim holds on a slot above 0 with no device named for it: nothing is set up for
+# that slot, so the run must not touch the resource's slot-0 device, which another run may be on.
+function Get-UnnamedDeviceSlots {
+    param($Claim)
+    return @(@($Claim.held) | Where-Object { $_ -and $_.isDevice -eq $true -and [int]$_.slot -gt 0 -and -not "$($_.device)" } |
+        ForEach-Object { "$($_.resource)".Split('@')[0] })
+}
+
 function Resolve-BaseRef {
     param([string]$RepoDir, [string]$BaseBranch, [bool]$MergeLocally)
 
@@ -3192,8 +3219,18 @@ $heldResources = @($Claim.leases | Where-Object { "$_" -and "$_" -notlike 'ticke
 # Said only when it holds something: a phase that takes no lease is not told to avoid anything, since
 # what it may use without one (a scratch database, say) is its skill's to say.
 if ($heldResources.Count -gt 0) {
-    $stackNote += " This run holds: " + (($heldResources | ForEach-Object { "``$_``" }) -join ', ') +
+    $stackNote += " This run holds: " + ((Format-HeldResources -Claim $Claim) -join ', ') +
         ". Anything your skill uses only under a lease that is not in that list belongs to another run right now - do not touch it."
+    # A device resource of more than one slot (the machine's resourceCapacity): two runs may be on
+    # it at once, each told which device is its own, from the project's deviceSlots.
+    if (@($Claim.held | Where-Object { $_ -and "$($_.device)" }).Count -gt 0) {
+        $stackNote += " Where a resource above says which device is yours, drive that device and only it, on every command, whatever your skill names for slot 0: another run may be driving that resource's other device right now."
+    }
+    $unnamed = @(Get-UnnamedDeviceSlots -Claim $Claim)
+    if ($unnamed.Count -gt 0) {
+        $stackNote += " This project names no device for this run's slot of " + (($unnamed | ForEach-Object { "``$_``" }) -join ', ') +
+            ", so none is set up for it: do not boot or touch that device, whose slot-0 device another run may be using. If the run needs it, ``add_comment`` which resource and slot it was given, and ``set_phase`` to ``Blocked``."
+    }
 }
 
 # The skill's own text, for the end of the prompt. Every run used to open the file itself as its

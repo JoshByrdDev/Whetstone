@@ -254,8 +254,22 @@ public class TicketService
     /// (docs/slice-branches.md). Null for the project's base. Filled by the claim route, which knows
     /// the project's config.
     /// </param>
+    /// <param name="Held">
+    /// Each resource the run holds beside the ticket, with the slot it got and the device that slot
+    /// means for the ticket's project (<see cref="ProjectConfig.DeviceFor"/>), or null where it names
+    /// none. What lets two runs share a device resource of capacity two: each is told which device
+    /// is its own, as <c>StackSlot</c> tells it which copy of the stack.
+    /// </param>
     public record ClaimResult(Ticket Ticket, string Skill, bool Resumed, string[] Leases, int RunId = 0, int StackSlot = 0,
-        string? BaseBranch = null);
+        string? BaseBranch = null, IReadOnlyList<HeldResource>? Held = null);
+
+    /// <summary>
+    /// A resource a claimed run holds: its key as leased, its slot (0-based), the device that slot
+    /// means, if any, and whether it is a device at all - one the project's <c>deviceSlots</c> names,
+    /// or a gated one (<see cref="MachineDevices"/>). A device on a slot above 0 that names none has
+    /// nothing set up for that slot, and the run is told not to touch it; a stack's slot is not one.
+    /// </summary>
+    public record HeldResource(string Resource, int Slot, string? Device, bool IsDevice);
 
     /// <summary>
     /// Claim the single most urgent workable ticket across all projects (or a filtered
@@ -478,9 +492,10 @@ public class TicketService
                         // Which of them, so "the QA stack" and "the emulator" read as the two
                         // separate bottlenecks they are. Read after the refusal, so it costs a claim
                         // that went through nothing.
-                        var busy = new List<string>();
-                        foreach (var k in needed.Skip(1))
-                            if (await _leases.HolderOfAsync(k) is not null) busy.Add(k);
+                        // Full, not merely held: a device of capacity two with one run on it is
+                        // not what this one waits for.
+                        var full = await _leases.BusyResourcesAsync();
+                        var busy = needed.Skip(1).Where(full.Contains).ToList();
                         trace.Skip(ClaimSkip.Resource, busy.Count > 0 ? string.Join(" + ", busy) : null);
                     }
                     continue;
@@ -519,7 +534,7 @@ public class TicketService
             return new ClaimResult((await GetAsync(t.Id))!, skill, resumed,
                 leases?.Select(l => l.ResourceKey).ToArray() ?? Array.Empty<string>(),
                 leases?.FirstOrDefault(l => l.ResourceKey == ResourceLeaseService.TicketKey(t.Id))?.Id ?? 0,
-                StackSlotOf(leases, t));
+                StackSlotOf(leases, t), Held: HeldOf(leases, t));
         }
 
         return null;
@@ -532,6 +547,22 @@ public class TicketService
     /// ahead of it, has its own slots, and would hand a run on the stack's second copy the first
     /// copy's ports. A run holding none of the project's own falls back to its first resource.
     /// </summary>
+    /// <summary>
+    /// What the run holds beside the ticket, each with its slot and the device the ticket's project
+    /// says that slot means. Without a registry (tests), no devices are named.
+    /// </summary>
+    private List<HeldResource> HeldOf(IReadOnlyList<ResourceLease>? leases, Ticket t)
+    {
+        ProjectConfig? cfg = null;
+        try { cfg = _registry?.GetProjectConfig(t.ProjectKey); } catch { /* a malformed config names no device */ }
+        return (leases ?? Array.Empty<ResourceLease>())
+            .Where(l => l.ResourceKey != ResourceLeaseService.TicketKey(t.Id))
+            .OrderBy(l => l.ResourceKey, StringComparer.Ordinal)
+            .Select(l => new HeldResource(l.ResourceKey, l.Slot, cfg?.DeviceFor(l.ResourceKey, l.Slot),
+                (cfg?.NamesDevicesFor(l.ResourceKey) ?? false) || MachineDevices.For(l.ResourceKey) is not null))
+            .ToList();
+    }
+
     private static int StackSlotOf(IReadOnlyList<ResourceLease>? leases, Ticket t)
     {
         var others = leases?.Where(l => l.ResourceKey != ResourceLeaseService.TicketKey(t.Id))

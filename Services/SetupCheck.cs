@@ -46,7 +46,18 @@ public class SetupCheckService
         Func<(IReadOnlyList<string> Projects, IosToolchain Ios, bool Windows)>? IphoneSimulator = null,
         // Whether AXe, which a QA run taps and types into the simulator with, is on the fleet's PATH;
         // null leaves it unchecked.
-        Func<bool>? SimulatorDriver = null);
+        Func<bool>? SimulatorDriver = null,
+        // Each device resource this machine gives more than one slot (resourceCapacity), with the
+        // devices each project leasing it names per slot; null or empty while none has more than one.
+        Func<IReadOnlyList<DeviceSlotSetup>>? DeviceSlots = null);
+
+    /// <summary>
+    /// A device resource of more than one slot on this machine: how many, the devices each project
+    /// that leases it names for its slots (<c>deviceSlots</c>), and, for this Mac's simulator, the
+    /// names that are no simulator here (null where that is not checked).
+    /// </summary>
+    public sealed record DeviceSlotSetup(string Resource, int Slots,
+        IReadOnlyList<(string Project, IReadOnlyList<string> Devices)> Projects, IReadOnlyList<string>? NotOnThisMachine);
 
     /// <summary>One project's intake, as the Setup check reads it: never a live call to the queue, only the poller's last word.</summary>
     public sealed record IntakeSetup(string Project, bool Enabled, IReadOnlyList<string> Problems,
@@ -94,7 +105,10 @@ public class SetupCheckService
                     p.Cfg.Sources.Select(s => (s.Name, intakeStatus?.Of(p.Key, s.Name))).ToList()))
                 .ToList(),
             () => (registry.Projects.Where(k => SafeNamesSimulator(registry, k)).ToList(), devices.Ios(), OperatingSystem.IsWindows()),
-            () => FindOnPath("axe", Environment.GetEnvironmentVariable("PATH")) is not null))
+            () => FindOnPath("axe", Environment.GetEnvironmentVariable("PATH")) is not null,
+            () => DeviceSlotsOnThisMachine(registry, () => devices.Ios().Has
+                ? SimulatorParse.AvailableNames(MachineProbe.RunProcess("xcrun", "simctl list devices available -j"))
+                : null)))
     { }
 
     public SetupCheckService(ProjectRegistry registry, DashboardPaths paths, Probe probe) =>
@@ -239,6 +253,10 @@ public class SetupCheckService
         if (probe.IphoneSimulator?.Invoke() is { } sim)
             items.Add(IphoneSimulator(sim.Projects, sim.Ios, sim.Windows, probe.SimulatorDriver?.Invoke()));
 
+        // ---- a device two runs can share: a device set up for each slot ----
+        if (probe.DeviceSlots?.Invoke() is { Count: > 0 } slots)
+            items.Add(DeviceSlotsItem(slots));
+
         // ---- the narrator ----
         var narrator = probe.NarratorUnavailable();
         items.Add(narrator is null
@@ -339,6 +357,84 @@ public class SetupCheckService
             $"Runs of {who} that lease ios:simulator are passed over here, because {string.Join("; ", gaps.Select(g => g.What))}. " +
             "They go to a Mac worker host that has one, and wait while there is none.",
             string.Join(" Then: ", gaps.Select(g => g.Fix)));
+    }
+
+    /// <summary>
+    /// A device resource this machine gives more than one slot (<c>resourceCapacity</c>), so two
+    /// runs can hold it at once - which is only safe when each slot is its own device. Each project
+    /// that leases it names one per slot (<c>deviceSlots</c>), and that device exists. A slot with no
+    /// device is not a failure, it is a run told to block: so it warns, and says how to set one up.
+    /// </summary>
+    public static SetupItem DeviceSlotsItem(IReadOnlyList<DeviceSlotSetup> slots)
+    {
+        const string key = "device-slots", label = "Device slots";
+        var notes = new List<string>();
+        var fixes = new List<string>();
+        var state = "ok";
+        foreach (var r in slots)
+        {
+            foreach (var (project, devices) in r.Projects)
+            {
+                var named = devices.Take(r.Slots).ToList();
+                if (named.Count < r.Slots)
+                {
+                    state = "warn";
+                    notes.Add($"{r.Resource} has {r.Slots} slots here, and {project} names a device for {named.Count}: " +
+                        $"a run of {project} on slot {named.Count} is told none is set up for it, and blocks if it needs one.");
+                    fixes.Add($"Name a device for every slot of {r.Resource} under deviceSlots in data/projects/{project}/project.defaults.json, or lower resourceCapacity in data/config.json.");
+                }
+                else
+                    notes.Add($"{r.Resource} has {r.Slots} slots here; {project} drives {string.Join(", ", named)}.");
+            }
+            if (r.NotOnThisMachine is { Count: > 0 } missing)
+            {
+                state = "warn";
+                notes.Add($"No simulator here is called {string.Join(" or ", missing.Select(m => $"\"{m}\""))}, so a run given that slot cannot boot it.");
+                fixes.AddRange(missing.Select(m => $"xcrun simctl create \"{m}\" \"<device type, from xcrun simctl list devicetypes>\""));
+            }
+        }
+        return new SetupItem(key, label, state, false, string.Join(" ", notes), fixes.Count == 0 ? null : string.Join(" Then: ", fixes.Distinct()));
+    }
+
+    /// <summary>
+    /// This machine's device resources of more than one slot, read from <c>resourceCapacity</c>:
+    /// a gated device (<see cref="MachineDevices"/>) or one any project names under <c>deviceSlots</c>,
+    /// with each project that leases it. <paramref name="simulators"/> reads the names of this Mac's
+    /// available simulators, or null where there are none to read; asked only when the simulator has slots.
+    /// </summary>
+    public static IReadOnlyList<DeviceSlotSetup> DeviceSlotsOnThisMachine(ProjectRegistry registry, Func<IReadOnlyCollection<string>?> simulators)
+    {
+        var result = new List<DeviceSlotSetup>();
+        try
+        {
+            if (!registry.GetGlobalConfig().TryGetValue("resourceCapacity", out var caps) || caps.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return result;
+            var configs = registry.Projects.Select(k => (Key: k, Cfg: SafeProjectConfig(registry, k))).Where(p => p.Cfg is not null).ToList();
+            foreach (var cap in caps.EnumerateObject())
+            {
+                if (cap.Value.ValueKind != System.Text.Json.JsonValueKind.Number || cap.Value.GetDouble() < 2) continue;
+                var resource = cap.Name;
+                if (MachineDevices.For(resource) is null && !configs.Any(p => p.Cfg!.NamesDevicesFor(resource))) continue;
+                var leasing = configs.Where(p => p.Cfg!.PhaseResources.Values.Any(v => v.Contains(resource)) || p.Cfg!.ResourcePaths.ContainsKey(resource)).ToList();
+                if (leasing.Count == 0) continue;
+                var slots = (int)cap.Value.GetDouble();
+                var perProject = leasing.Select(p => (p.Key, (IReadOnlyList<string>)Enumerable.Range(0, slots)
+                    .Select(i => p.Cfg!.DeviceFor(resource, i)).TakeWhile(d => d is not null).Select(d => d!).ToList())).ToList();
+                var names = resource == MachineDevices.IosSimulator ? simulators() : null;
+                IReadOnlyList<string>? missing = names is not null
+                    ? perProject.SelectMany(p => p.Item2).Distinct().Where(n => !names.Contains(n)).ToList()
+                    : null;
+                result.Add(new DeviceSlotSetup(resource, slots, perProject, missing));
+            }
+        }
+        catch { /* a malformed config is another row's to report */ }
+        return result;
+    }
+
+    private static ProjectConfig? SafeProjectConfig(ProjectRegistry registry, string key)
+    {
+        try { return registry.GetProjectConfig(key); }
+        catch { return null; }
     }
 
     /// <summary>

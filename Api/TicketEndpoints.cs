@@ -536,6 +536,9 @@ public static class TicketEndpoints
                     // as every claim before slice branches meant.
                     baseBranch = result.BaseBranch,
                     leases = result.Leases,
+                    // Each held resource's slot and the device that slot means (deviceSlots), so two
+                    // runs sharing a device resource each drive their own.
+                    held = result.Held,
                     issueChanges,
                     // How this project's tracker wants its issue named in a branch and in a commit
                     // subject. Resolved here rather than in the worker script because the difference

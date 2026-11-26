@@ -16,6 +16,13 @@ namespace Whetstone.Services;
 /// left alone. A lease with nothing written down - taken before this existed - shuts down nothing.
 /// </para>
 /// <para>
+/// Two runs can hold the simulator at once where the machine's <c>resourceCapacity</c> gives it
+/// more than one slot, and then "booted since the lease was taken" includes the other run's
+/// device. So a shared lease shuts down only the simulator its slot names - the project's
+/// <c>deviceSlots</c>, matched by its name in <c>simctl</c> - and a shared lease whose slot names
+/// none shuts down nothing. A lease of capacity one is the whole machine's, as before.
+/// </para>
+/// <para>
 /// A worker host's lease (<c>ios:simulator@bravo-host</c>) is that machine's simulator, and its
 /// runner does the same there (<c>Stop-NewSimulators</c>, data/machine-info.ps1). The project
 /// skill's first step - shut down, then erase or reinstall - stands either way.
@@ -42,8 +49,23 @@ public class SimulatorReset
 
     private string FileFor(int leaseId) => Path.Combine(_dir, $"{leaseId}.json");
 
-    /// <summary>Write down what was booted as each simulator lease was taken. Called once the leases are saved.</summary>
-    public void Acquired(IEnumerable<ResourceLease> leases)
+    /// <summary>
+    /// What a lease is told at acquisition: whether another run may hold the same resource at once
+    /// (its capacity is above one), and the device its slot names for the run's project, if any.
+    /// </summary>
+    public sealed record Slot(bool Shared, string? Device)
+    {
+        public static readonly Slot Alone = new(false, null);
+    }
+
+    /// <summary>What was written down for a lease: the booted UDIDs then, and its slot.</summary>
+    private sealed record Record(string[] Before, bool Shared, string? Device);
+
+    /// <summary>
+    /// Write down what was booted as each simulator lease was taken, and which slot it is.
+    /// Called once the leases are saved. <paramref name="slotOf"/> null: every lease is alone.
+    /// </summary>
+    public void Acquired(IEnumerable<ResourceLease> leases, Func<ResourceLease, Slot>? slotOf = null)
     {
         if (!_enabled) return;
         foreach (var l in leases.Where(l => IsBoardSimulator(l.ResourceKey)))
@@ -51,8 +73,9 @@ public class SimulatorReset
             try
             {
                 var booted = SimulatorParse.Booted(_run("xcrun", "simctl list devices booted -j"));
+                var slot = slotOf?.Invoke(l) ?? Slot.Alone;
                 Directory.CreateDirectory(_dir);
-                File.WriteAllText(FileFor(l.Id), JsonSerializer.Serialize(booted));
+                File.WriteAllText(FileFor(l.Id), JsonSerializer.Serialize(new Record(booted.ToArray(), slot.Shared, slot.Device)));
             }
             catch (Exception ex) { _log?.LogWarning(ex, "Could not record the simulators booted before lease {Lease}", l.Id); }
         }
@@ -72,8 +95,9 @@ public class SimulatorReset
             try
             {
                 if (!File.Exists(file)) continue;
-                var before = JsonSerializer.Deserialize<string[]>(File.ReadAllText(file)) ?? Array.Empty<string>();
-                foreach (var udid in ToShutDown(before, SimulatorParse.Booted(_run("xcrun", "simctl list devices booted -j"))))
+                var rec = Read(File.ReadAllText(file));
+                var now = SimulatorParse.BootedNamed(_run("xcrun", "simctl list devices booted -j"));
+                foreach (var udid in ToShutDown(rec.Before, now, rec.Shared, rec.Device))
                 {
                     _run("xcrun", $"simctl shutdown {udid}");
                     stopped.Add(udid);
@@ -87,11 +111,32 @@ public class SimulatorReset
         return stopped;
     }
 
+    /// <summary>A record as written; one written before slots existed is the bare list of UDIDs, and alone.</summary>
+    private static Record Read(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            return new(JsonSerializer.Deserialize<string[]>(json) ?? Array.Empty<string>(), false, null);
+        return JsonSerializer.Deserialize<Record>(json) ?? new(Array.Empty<string>(), false, null);
+    }
+
     /// <summary>The simulators booted now that were not when the lease was taken. Pure, for the tests.</summary>
     public static IReadOnlyList<string> ToShutDown(IEnumerable<string> before, IEnumerable<string> now)
     {
         var kept = before.ToHashSet(StringComparer.OrdinalIgnoreCase);
         // A UDID is hex and dashes; anything else is not something to put on a command line.
         return now.Where(u => !kept.Contains(u) && u.All(c => char.IsAsciiHexDigit(c) || c == '-')).Distinct().ToList();
+    }
+
+    /// <summary>
+    /// As above, for a lease that knows its slot. Alone, every new one. Shared, only the new one
+    /// named <paramref name="device"/> - the others may be another run's - and none without a name.
+    /// </summary>
+    public static IReadOnlyList<string> ToShutDown(IEnumerable<string> before, IEnumerable<SimulatorParse.BootedDevice> now,
+        bool shared, string? device)
+    {
+        var mine = !shared ? now : device is null ? Enumerable.Empty<SimulatorParse.BootedDevice>()
+            : now.Where(d => string.Equals(d.Name.Trim(), device.Trim(), StringComparison.Ordinal));
+        return ToShutDown(before, mine.Select(d => d.Udid));
     }
 }

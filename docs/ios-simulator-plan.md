@@ -61,9 +61,12 @@ can never exist on that machine.
   worker host. Nothing in C# should special-case the name: the lease machinery is generic, and
   a project's config is what names it.
 - One simulator per machine first, as with Android.
-  - Later, one per stack copy: `simctl clone` gives a device per slot, and the project's folder
-    says which device slot N uses.
-  - Leave room for that, but do not build it now.
+  - More than one on the board host, built since: `resourceCapacity` in `data/config.json` gives
+    `ios:simulator` (and `android:emulator`) more slots, the project's `deviceSlots` in its
+    `project.defaults.json` names the device each slot means, the claim hands each run its slot
+    and device (`ClaimResult.Held`, the prompt's Stack slot line), and a shared lease's reset
+    shuts down only its own slot's simulator, matched by name. A worker host's simulator stays one
+    slot (`CapacityFor`), so its runner's reset is unchanged. `docs/setup.md` has the owner's steps.
 - **Hygiene.** A run killed mid-flight leaves a booted simulator with its build installed.
   - The next holder of the lease starts from a known state: shut down, then erase or
     reinstall. That is the project skill's first step, but the reaper should also shut down a

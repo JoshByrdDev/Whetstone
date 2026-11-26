@@ -140,8 +140,11 @@ public static class SimulatorParse
         catch (JsonException) { return null; }
     }
 
-    /// <summary>The UDIDs of the booted devices <c>simctl list devices booted -j</c> lists; empty when none or unreadable.</summary>
-    public static IReadOnlyList<string> Booted(string? json)
+    /// <summary>
+    /// The names of the available simulators <c>simctl list devices available -j</c> lists, for the
+    /// Setup check's device slots; empty when none or unreadable. Board host only, like <see cref="BootedNamed"/>.
+    /// </summary>
+    public static IReadOnlyList<string> AvailableNames(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return Array.Empty<string>();
         try
@@ -149,18 +152,48 @@ public static class SimulatorParse
             using var doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("devices", out var byRuntime) || byRuntime.ValueKind != JsonValueKind.Object)
                 return Array.Empty<string>();
-            var result = new List<string>();
+            return byRuntime.EnumerateObject().Where(rt => rt.Value.ValueKind == JsonValueKind.Array)
+                .SelectMany(rt => rt.Value.EnumerateArray())
+                .Where(d => !d.TryGetProperty("isAvailable", out var a) || a.ValueKind != JsonValueKind.False)
+                .Select(d => d.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : "")
+                .Where(n => n.Length > 0).Distinct().ToList();
+        }
+        catch (JsonException) { return Array.Empty<string>(); }
+    }
+
+    /// <summary>A booted simulator: its UDID and its name in <c>simctl</c>.</summary>
+    public sealed record BootedDevice(string Udid, string Name);
+
+    /// <summary>The UDIDs of the booted devices <c>simctl list devices booted -j</c> lists; empty when none or unreadable.</summary>
+    public static IReadOnlyList<string> Booted(string? json) => BootedNamed(json).Select(d => d.Udid).ToList();
+
+    /// <summary>
+    /// The booted devices with their names, for a simulator lease of more than one slot, which shuts
+    /// down only the device its slot names (<see cref="SimulatorReset"/>). Board host only: a worker
+    /// host's simulator lease has one slot (<c>ResourceLeaseService.CapacityFor</c>), so its runner
+    /// never needs the name, and <c>Read-SimctlBooted</c> is the copy that has to agree.
+    /// </summary>
+    public static IReadOnlyList<BootedDevice> BootedNamed(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return Array.Empty<BootedDevice>();
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("devices", out var byRuntime) || byRuntime.ValueKind != JsonValueKind.Object)
+                return Array.Empty<BootedDevice>();
+            var result = new List<BootedDevice>();
             foreach (var rt in byRuntime.EnumerateObject())
             {
                 if (rt.Value.ValueKind != JsonValueKind.Array) continue;
                 foreach (var d in rt.Value.EnumerateArray())
                     if (d.TryGetProperty("state", out var s) && s.GetString() == "Booted"
                         && d.TryGetProperty("udid", out var u) && u.GetString() is { Length: > 0 } udid)
-                        result.Add(udid);
+                        result.Add(new BootedDevice(udid,
+                            d.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? "" : ""));
             }
             return result;
         }
-        catch (JsonException) { return Array.Empty<string>(); }
+        catch (JsonException) { return Array.Empty<BootedDevice>(); }
     }
 }
 

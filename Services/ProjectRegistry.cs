@@ -225,6 +225,38 @@ public class ProjectConfig
     public Dictionary<string, string[]> ResourcePaths { get; init; } = new();
 
     /// <summary>
+    /// Which device each slot of a machine-wide device resource means for this project's runs:
+    /// <c>"deviceSlots": { "ios:simulator": ["Phone A", "Phone B"] }</c>, slot 0 first.
+    /// A device resource gets a second slot from the machine's <c>resourceCapacity</c>, never from
+    /// here; this only says which device a run on slot N drives, the way a project's conventions say
+    /// which ports stack slot N binds. The name is handed to the run (<c>ClaimResult.Held</c>), and,
+    /// for this machine's <c>ios:simulator</c>, it is the simulator's own name in <c>simctl</c>, which
+    /// is how <see cref="SimulatorReset"/> shuts down only that slot's device when two runs share the
+    /// machine. Named the way <see cref="PhaseResources"/> names them.
+    /// </summary>
+    public Dictionary<string, string[]> DeviceSlots { get; init; } = new();
+
+    /// <summary>Whether <see cref="DeviceSlots"/> names devices for <paramref name="resourceKey"/> (host-qualified or not) at all.</summary>
+    public bool NamesDevicesFor(string resourceKey)
+    {
+        var plain = WorkerHostConfig.SplitHostResource(resourceKey)?.Resource ?? resourceKey;
+        return DeviceSlots.Keys.Any(name => Qualify(name).Equals(plain, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The device slot <paramref name="slot"/> of <paramref name="resourceKey"/> (host-qualified or
+    /// not) means for this project, or null when it names none.
+    /// </summary>
+    public string? DeviceFor(string resourceKey, int slot)
+    {
+        var plain = WorkerHostConfig.SplitHostResource(resourceKey)?.Resource ?? resourceKey;
+        foreach (var (name, devices) in DeviceSlots)
+            if (Qualify(name).Equals(plain, StringComparison.Ordinal))
+                return slot >= 0 && slot < devices.Length && devices[slot].Trim() is { Length: > 0 } d ? d : null;
+        return null;
+    }
+
+    /// <summary>
     /// The path prefixes that make <paramref name="resourceKey"/> (fully qualified, never
     /// host-qualified) needed, or null when it is always needed.
     /// </summary>
@@ -786,6 +818,7 @@ public class ProjectRegistry
             StackPorts = StackPortsConfig.From(cfg),
             PhaseResources = GetStrArrayMap(cfg, "phaseResources"),
             ResourcePaths = GetStrArrayMap(cfg, "resourcePaths"),
+            DeviceSlots = GetStrArrayMap(cfg, "deviceSlots"),
             Tracker = TrackerConfig.From(cfg),
             Stack = GetStack(cfg),
             PrototypeCapture = PrototypeCaptureConfig.From(cfg),

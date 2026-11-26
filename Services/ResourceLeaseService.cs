@@ -181,8 +181,26 @@ public class ResourceLeaseService
             return null;
         }
 
-        _simulators?.Acquired(taken);
+        if (_simulators is not null)
+        {
+            // Which slot each lease is, for a simulator shared by more than one run: shutting down
+            // "whatever was booted since" would take the other run's device too (SimulatorReset).
+            var cfg = await ProjectOfAsync(ticketId);
+            _simulators.Acquired(taken, l => new SimulatorReset.Slot(CapacityFor(l.ResourceKey) > 1, cfg?.DeviceFor(l.ResourceKey, l.Slot)));
+        }
         return taken;
+    }
+
+    /// <summary>The config of the project a ticket is in, or null: no registry, no such ticket, or a config that will not read.</summary>
+    private async Task<ProjectConfig?> ProjectOfAsync(int ticketId)
+    {
+        if (_registry is null) return null;
+        try
+        {
+            var key = await _db.Tickets.Where(t => t.Id == ticketId).Select(t => t.ProjectKey).FirstOrDefaultAsync();
+            return key is null ? null : _registry.GetProjectConfig(key);
+        }
+        catch { return null; }
     }
 
     /// <summary>
