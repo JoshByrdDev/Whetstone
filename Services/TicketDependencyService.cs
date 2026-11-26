@@ -178,6 +178,17 @@ public class TicketDependencyService
         // A ticket waiting on itself would never be claimable again, and no phase move could fix it.
         if (blockerTicketId == ticketId) return null;
 
+        // A person putting a found bug ahead of the ticket it was found on has overruled the board's
+        // hold the other way round (HoldForFinderAsync). Left on, the two would wait on each other
+        // and neither would ever be claimed.
+        if (blockerTicketId is int reverse)
+            foreach (var hold in await _db.TicketDependencies.Where(d => d.Origin == DependencyOrigin.FoundOn
+                         && d.TicketId == reverse && d.BlockerTicketId == ticketId && d.Override != false).ToListAsync())
+            {
+                hold.Override = false;
+                hold.Note = $"switched off: #{ticketId} was put after this one";
+            }
+
         var existing = await _db.TicketDependencies.FirstOrDefaultAsync(d => d.TicketId == ticketId
             && d.BlockerIssueKey == blockerIssueKey && d.BlockerTicketId == blockerTicketId);
         if (existing is not null)
@@ -197,6 +208,49 @@ public class TicketDependencyService
             BlockerTicketId = blockerTicketId,
             Origin = DependencyOrigin.Local,
             Note = note,
+        };
+        _db.TicketDependencies.Add(dep);
+        await _db.SaveChangesAsync();
+        return dep;
+    }
+
+    /// <summary>
+    /// Whether a bug a run found on <paramref name="finder"/> should wait for the finder to merge.
+    /// <para>
+    /// A bug found while working on a ticket is about the code that ticket is changing, so it is
+    /// born overlapping it. Filed on the same base and left to run in parallel, it is small, merges
+    /// first, and the finder - usually far along, often with a long device QA pass behind it - has
+    /// to rebase and prove everything again. Waiting costs the bug its head start and nothing more,
+    /// and the finder is then put first in every queue it passes through, because something waits
+    /// on it (<see cref="WaitedOnTicketIdsAsync"/>).
+    /// </para>
+    /// <para>
+    /// Only on the same base: a bug filed on the project's base about code the finder's slice does
+    /// not change (<c>DefectBaseAsync</c>) merges somewhere the finder never rebases onto.
+    /// </para>
+    /// </summary>
+    public static bool HoldsForFinder(Ticket bug, Ticket finder, string? bugBase, string? finderBase) =>
+        bug.Id != finder.Id
+        && bug.ProjectKey == finder.ProjectKey
+        && bug.Track == TicketTrack.Delivery && finder.Track == TicketTrack.Delivery
+        && finder.Phase != TicketPhase.Done
+        && string.Equals(bugBase, finderBase, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Record that <paramref name="bug"/> waits for <paramref name="finder"/>, when
+    /// <see cref="HoldsForFinder"/> says it should. Null when it should not.
+    /// </summary>
+    public async Task<TicketDependency?> HoldForFinderAsync(Ticket bug, Ticket finder, string? bugBase, string? finderBase)
+    {
+        if (!HoldsForFinder(bug, finder, bugBase, finderBase)) return null;
+        var existing = await _db.TicketDependencies.FirstOrDefaultAsync(d => d.TicketId == bug.Id && d.BlockerTicketId == finder.Id);
+        if (existing is not null) return existing;
+        var dep = new TicketDependency
+        {
+            TicketId = bug.Id,
+            BlockerTicketId = finder.Id,
+            Origin = DependencyOrigin.FoundOn,
+            Note = "found on it: waits for it to merge, so it does not land under it",
         };
         _db.TicketDependencies.Add(dep);
         await _db.SaveChangesAsync();

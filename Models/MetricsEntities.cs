@@ -14,6 +14,13 @@ public enum DependencyOrigin
     Tracker,
     /// <summary>Added here by a person, because the block was discovered while working.</summary>
     Local,
+    /// <summary>
+    /// Added by the board when a run files a bug it found on another open ticket of the same base
+    /// (<see cref="TicketDependencyService.HoldForFinderAsync"/>): the bug waits for its finder to
+    /// merge. A person can switch it off or delete it like a local row, and adding the reverse order
+    /// switches it off for them.
+    /// </summary>
+    FoundOn,
 }
 
 /// <summary>

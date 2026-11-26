@@ -298,7 +298,7 @@ export interface Blocker {
   label: string;
   issueKey?: string | null;
   localTicketId?: number | null;
-  origin: 'Tracker' | 'Local';
+  origin: 'Tracker' | 'Local' | 'FoundOn';
   override?: boolean | null;
   note?: string | null;
   status?: string | null;

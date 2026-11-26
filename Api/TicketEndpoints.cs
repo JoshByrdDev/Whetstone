@@ -993,7 +993,7 @@ public static class TicketEndpoints
 
         app.MapPost("/api/tickets", async (CreateTicketRequest req, TicketService svc, ProjectRegistry registry,
             LinkedIssueResolver resolver, IssueTrackerFactory trackers, PrototypeCaptureQueue captures, TicketGitService git,
-            DashboardDbContext db) =>
+            DashboardDbContext db, TicketDependencyService deps) =>
         {
             // Named, never inferred. A ticket carries its project for the rest of its life - it
             // decides the repo, the branch, the tracker and the skills - so a create that did not
@@ -1123,11 +1123,13 @@ public static class TicketEndpoints
             string? inheritedBase = null;
             int? planUnit = null;
             var description = req.Description;
+            Ticket? finder = null;
             if (req.FoundOn is { } foundOn && track == TicketTrack.Delivery)
             {
                 var source = await db.Tickets.AsNoTracking().FirstOrDefaultAsync(x => x.Id == foundOn);
                 if (source is null || source.ProjectKey != projectKey)
                     return Results.BadRequest(new { error = $"Ticket #{foundOn} is not a ticket of {projectKey}." });
+                finder = source;
                 // A run on a pipeline the owner does not take bugs from (ProjectConfig.BugFilingTracks):
                 // no ticket, and what it saw is kept where the owner reads that run's work. Answered as
                 // done rather than refused, so reflection keeps the finding's key claimed and the next
@@ -1185,6 +1187,14 @@ public static class TicketEndpoints
                     FoundOn: track == TicketTrack.Delivery ? req.FoundOn : null,
                     RegressionOf: req.RegressionOf));
             if (req.IsBug == true) { await svc.SetBugAsync(t.Id, true); t.IsBug = true; }
+            // Found on another open ticket of the same base: waits for it to merge, so the finder is
+            // not rebased under its own spin-off (TicketDependencyService.HoldsForFinder).
+            if (finder is not null)
+            {
+                var cfg = registry.GetProjectConfig(projectKey);
+                await deps.HoldForFinderAsync(t, finder,
+                    await SliceBranches.ForTicketAsync(db, cfg, t), await SliceBranches.ForTicketAsync(db, cfg, finder));
+            }
             // Photographed now, while it waits in its queue, so the first run already has the pictures.
             captures.Enqueue(t.Id);
             var r = await resolver.ResolveAsync(t);

@@ -988,7 +988,7 @@ function BlockersSection({ t, run }: { t: TDetail; run: (fn: () => Promise<unkno
               </span>
               {b.status && <span className="text-gray-500">{b.status}</span>}
               {b.unknown && <span className="text-amber-400/70" title="The tracker has not been reached for this blocker, so it is not being enforced">state unknown</span>}
-              <span className="text-[10px] text-gray-600 uppercase tracking-wide">{b.origin}</span>
+              <span className="text-[10px] text-gray-600 uppercase tracking-wide">{b.origin === 'FoundOn' ? 'found on' : b.origin}</span>
               {b.note && <span className="text-gray-500 truncate">— {b.note}</span>}
               <span className="flex-1" />
               <button
@@ -998,7 +998,7 @@ function BlockersSection({ t, run }: { t: TDetail; run: (fn: () => Promise<unkno
               >
                 {off ? 'Restore' : "Doesn't block"}
               </button>
-              {b.origin === 'Local' && (
+              {b.origin !== 'Tracker' && (
                 <button
                   onClick={() => run(() => api.deleteDependency(b.id))}
                   className="opacity-0 group-hover:opacity-100 text-gray-600 hover:text-red-400 transition-opacity"
