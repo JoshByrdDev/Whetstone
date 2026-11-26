@@ -58,6 +58,25 @@ public partial class StewardService
             closed.Add($"#{t.Id}: slice {t.PlanUnit}'s walk-through passed, so {walk} is done");
         }
 
+        // Passed, and already closed by something other than the pass above - a steward's close
+        // with nothing to merge, before CloseUnchangedAsync refused walk-throughs, or the owner's
+        // move to Done. Done without a resolution is a pass: a walk-through reaches Done only from
+        // review. Without this its outcome stays InProgress, and the slice can never be released.
+        var units = await _db.StewardUnits.Where(u => u.ProjectKey == projectKey).ToListAsync(ct);
+        foreach (var t in all.Where(t => t.Walkthrough && t.Phase == TicketPhase.Done && t.Resolution is null && t.PlanUnit is not null))
+        {
+            if (units.FirstOrDefault(u => u.Unit == t.PlanUnit) is { ReleasedAt: not null } or { AbandonedAt: not null }) continue;
+            var walk = string.IsNullOrWhiteSpace(t.PlanOutcomes) ? "Z1" : t.PlanOutcomes.Trim();
+            var o = await _db.StewardOutcomes.FirstOrDefaultAsync(x => x.ProjectKey == projectKey
+                && x.Unit == t.PlanUnit && x.Outcome == walk, ct);
+            if (o?.State == StewardOutcomeState.Done) continue;
+            if (propose) { closed.Add($"would call slice {t.PlanUnit}'s {walk} done: #{t.Id} passed and is closed"); continue; }
+            o ??= await OutcomeRowAsync(projectKey, t.PlanUnit!.Value, walk, ct);
+            (o.State, o.MoreToFile, o.Note, o.UpdatedAt) = (StewardOutcomeState.Done, false, $"Driven end to end by #{t.Id}.", DateTime.UtcNow);
+            await _db.SaveChangesAsync(ct);
+            closed.Add($"#{t.Id}: slice {t.PlanUnit}'s walk-through passed and was already closed, so {walk} is done");
+        }
+
         // Due: every outcome outside the Z group done, and no walk-through filed yet.
         var plan = await _git.PlanAsync(projectKey, ct);
         var states = await StatesAsync(projectKey, ct);

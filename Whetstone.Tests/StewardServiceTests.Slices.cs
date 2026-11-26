@@ -322,6 +322,49 @@ public partial class StewardServiceTests
     }
 
     [Fact]
+    public async Task A_walk_through_is_never_closed_unchanged_and_one_closed_already_still_calls_its_outcome_done()
+    {
+        _git.First = WithWalkthrough;
+        _git.Ahead = 0;
+        await Done(1, "A1");
+        await Done(1, "A2");
+        await Begin();
+        await In(s => s.EndAsync("alpha", "x", false));
+        int id;
+        await using (var ctx = NewCtx())
+        {
+            id = (await ctx.Tickets.SingleAsync(x => x.Walkthrough)).Id;
+            var tickets = new TicketService(ctx);
+            await tickets.TransitionAsync(id, TicketPhase.QaTesting, null);
+            await tickets.TransitionAsync(id, TicketPhase.NeedsReview, "every step passed");
+        }
+        await Begin();   // closes it the board's way...
+        await In(s => s.EndAsync("alpha", "x", false));
+
+        // ...so put the old state back: a walk-through closed Done some other way, Z1 left InProgress.
+        await using (var ctx = NewCtx())
+        {
+            var z1 = await ctx.StewardOutcomes.SingleAsync(o => o.Unit == 1 && o.Outcome == "Z1");
+            z1.State = StewardOutcomeState.InProgress;
+            await ctx.SaveChangesAsync();
+        }
+        Assert.Contains("already closed, so Z1 is done", Json(await Begin()));
+        await using (var ctx = NewCtx())
+            Assert.Equal(StewardOutcomeState.Done, (await ctx.StewardOutcomes.SingleAsync(o => o.Unit == 1 && o.Outcome == "Z1")).State);
+        await In(s => s.EndAsync("alpha", "x", false));
+
+        // And a steward cannot take the close out of the board's hands.
+        await using (var ctx = NewCtx())
+        {
+            var t = await ctx.Tickets.SingleAsync(x => x.Id == id);
+            t.Phase = TicketPhase.NeedsReview;
+            await ctx.SaveChangesAsync();
+        }
+        await Begin();
+        Assert.Equal("board", (await In(s => s.CloseUnchangedAsync("alpha", id, "A walk-through changes no code."))).Answer);
+    }
+
+    [Fact]
     public async Task A_slice_whose_Z1_is_not_a_walk_through_is_closed_by_the_steward_as_before()
     {
         _git.First = "> **Status: agreed 2026-01-01.**\n\n- **A1.** One.\n- **Z1.** Security: nobody reaches another's data.\n";

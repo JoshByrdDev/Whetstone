@@ -1164,6 +1164,8 @@ public partial class StewardService
         var (t, no) = await TicketOfAsync(projectKey, ticketId);
         if (t is null) return no!;
         if (t.Track != TicketTrack.Delivery) return Refuse("not-ready", "Only a delivery ticket is closed this way.");
+        if (t.Walkthrough)
+            return Refuse("board", $"Ticket {ticketId} is a walk-through: the board closes it at the start of the next run, and calls its outcome done with it. Leave it at NeedsReview.");
         if (t.Phase != TicketPhase.NeedsReview)
             return Refuse("not-ready", $"Ticket {ticketId} is in {t.Phase}. Only a ticket at NeedsReview is closed.{await LeftReviewAsync(t)}");
         var change = string.IsNullOrWhiteSpace(t.Branch) ? null : await _git.BranchChangeAsync(projectKey, t.Branch, ct);
