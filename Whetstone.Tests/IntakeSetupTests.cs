@@ -1,3 +1,4 @@
+using Whetstone.Models;
 using Whetstone.Services;
 using Whetstone.Services.Intake;
 using Xunit;
@@ -56,6 +57,36 @@ public class IntakeSetupTests : IDisposable
         Assert.Equal(("q2", "SECRET-1234", 90), (cfg.Sources[0].QueueUrl, cfg.Sources[0].SecretAccessKey, cfg.Sources[0].PollSeconds));
         Assert.Equal(new IntakeLimits(3, 9), cfg.Limits);
         Assert.Contains("\"projectPath\": \"/x/alpha\"", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void The_priority_is_High_unless_set_kept_by_a_save_that_does_not_name_it_and_set_alone_from_the_Intake_page()
+    {
+        var path = Path.Combine(_dir, "project.json");
+        File.WriteAllText(path, """{ "projectPath": "/x/alpha", "intake": { "enabled": true, "sources": [ { "name": "prod", "kind": "standin" } ] } }""");
+        Assert.Equal(TicketPriority.High, IntakeConfig.FromFile(path).Priority);
+
+        var (saved, problems) = IntakeConfigWriter.WritePriority(path, "normal");
+        Assert.Empty(problems);
+        Assert.Equal(TicketPriority.Normal, saved!.Priority);
+        Assert.Equal("prod", Assert.Single(saved.Sources).Name);
+
+        IntakeConfigWriter.Write(path, new IntakeConfigInput(true, [new IntakeSourceInput("prod", "standin", null, null, null, null, null, null)], 5, 20, null));
+        Assert.Equal(TicketPriority.Normal, IntakeConfig.FromFile(path).Priority);
+
+        Assert.Null(IntakeConfigWriter.WritePriority(path, "urgent").Saved);
+        Assert.Null(IntakeConfigWriter.WritePriority(path, "4").Saved);
+        Assert.Equal(TicketPriority.Normal, IntakeConfig.FromFile(path).Priority);
+    }
+
+    [Fact]
+    public void A_priority_the_board_does_not_know_is_a_problem_and_files_at_High()
+    {
+        var path = Path.Combine(_dir, "project.json");
+        File.WriteAllText(path, """{ "intake": { "enabled": true, "sources": [], "priority": "urgent" } }""");
+        var cfg = IntakeConfig.FromFile(path);
+        Assert.Equal(TicketPriority.High, cfg.Priority);
+        Assert.Contains(cfg.Problems, p => p.Contains("urgent"));
     }
 
     [Fact]

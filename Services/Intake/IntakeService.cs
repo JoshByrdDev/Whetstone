@@ -213,7 +213,7 @@ public sealed class IntakeService
         {
             issue.HeldIn = window;
             await _db.SaveChangesAsync(ct);
-            var storm = await StormAsync(project, cfg.Limits, window, ct);
+            var storm = await StormAsync(project, cfg.Limits, cfg.Priority, window, ct);
             // Held back, an alarm would otherwise never reach the tickets it may explain.
             if (r.Channel == IntakeChannels.CloudWatchAlarm)
             {
@@ -239,7 +239,7 @@ public sealed class IntakeService
         var waiting = r.Channel == IntakeChannels.CloudWatchAlarm ? await WaitingEvidenceAsync(project, r.Fingerprint, now, ct) : [];
         var made = await _tickets.CreateAsync(project, IntakeTicketText.Title(r),
             IntakeTicketText.Description(r, regressionOf, section, cfg.Runbook, related: related, evidence: waiting.Select(w => w.RawBody!).ToList()), null, null, Landing,
-            priority: r.Severity,
+            priority: cfg.Priority,
             skipClassroomAnalysis: _registry?.GetProjectConfig(project).SkipClassroomAnalysisByDefault ?? false,
             filing: new TicketFiling(RegressionOf: regressionOf, IntakeChannel: r.Channel, IntakeIssueId: issue.Id));
         if (r.IsBug) await _tickets.SetBugAsync(made.Id, true);
@@ -333,7 +333,7 @@ public sealed class IntakeService
     }
 
     /// <summary>The window's one storm ticket, filed on its first overflow and rewritten on each one after.</summary>
-    private async Task<int> StormAsync(string project, IntakeLimits limits, string window, CancellationToken ct)
+    private async Task<int> StormAsync(string project, IntakeLimits limits, TicketPriority priority, string window, CancellationToken ct)
     {
         var held = await _db.IntakeIssues.Where(i => i.ProjectKey == project && i.HeldIn == window).ToListAsync(ct);
         var title = IntakeTicketText.StormTitle(window, held.Count);
@@ -346,6 +346,7 @@ public sealed class IntakeService
             return t.Id;
         }
         var made = await _tickets.CreateAsync(project, title, text, null, null, Landing,
+            priority: priority,
             skipClassroomAnalysis: _registry?.GetProjectConfig(project).SkipClassroomAnalysisByDefault ?? false,
             filing: new TicketFiling(IntakeChannel: IntakeChannels.Storm));
         if (storm is null) _db.IntakeStorms.Add(new IntakeStorm { ProjectKey = project, Window = window, TicketId = made.Id, CreatedAt = _now() });

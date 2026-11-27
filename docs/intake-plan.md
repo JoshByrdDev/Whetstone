@@ -63,6 +63,7 @@ Per project, in the machine-local `project.json` (it holds a credential, so neve
     }
   ],
   "limits": { "newPerHour": 5, "newPerDay": 20 },
+  "priority": "High",
   "runbook": "docs/runbook.md"
 }
 ```
@@ -91,7 +92,7 @@ An adapter recognises a message and turns it into an `IntakeReport`:
 | `Fingerprint` | What makes two reports the same problem: the tracker's issue id, the alarm's name |
 | `State` | `firing` (new or seen again), `regressed` (came back after being resolved), `cleared` |
 | `Title`, `Body` | The ticket's title and the Markdown of its description (section 5) |
-| `Severity` | Mapped to the project's priority values |
+| `Severity` | The vendor's level, as a priority. Filing does not use it: every intake ticket comes in at the project's `intake.priority` (High unless set, chosen on the Intake page) |
 | `OccurredAt`, `Count`, `Release` | When, how many times so far, which commit was live |
 | `OwnerLink` | The report in the vendor's own UI, for the owner only (section 5) |
 

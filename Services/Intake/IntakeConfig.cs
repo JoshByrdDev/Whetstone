@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Whetstone.Models;
 
 namespace Whetstone.Services.Intake;
 
@@ -38,9 +39,14 @@ public sealed record IntakeLimits(int NewPerHour, int NewPerDay)
 /// shares - is never read for it, and it is kept off <see cref="ProjectConfig"/>, which other parts
 /// of the board serialise and hand on.
 /// </summary>
+/// <param name="Priority">What every ticket intake files comes in at. High unless the owner sets it, because a
+/// report from production is the fleet's to look at before the ordinary queue; the vendor's own level
+/// (Sentry's fatal, warning) does not move it.</param>
 public sealed record IntakeConfig(bool Enabled, IReadOnlyList<IntakeSource> Sources, IntakeLimits Limits, string? Runbook,
-    IReadOnlyList<string> Problems)
+    IReadOnlyList<string> Problems, TicketPriority Priority = IntakeConfig.DefaultPriority)
 {
+    public const TicketPriority DefaultPriority = TicketPriority.High;
+
     public static readonly IntakeConfig None = new(false, [], IntakeLimits.Default, null, []);
 
     public bool IsOn => Enabled && Sources.Count > 0;
@@ -95,9 +101,20 @@ public sealed record IntakeConfig(bool Enabled, IReadOnlyList<IntakeSource> Sour
         if (i.TryGetProperty("limits", out var l) && l.ValueKind == JsonValueKind.Object)
             limits = new IntakeLimits(Int(l, "newPerHour", limits.NewPerHour), Int(l, "newPerDay", limits.NewPerDay));
         var runbook = Str(i, "runbook");
+        var priority = DefaultPriority;
+        if (Str(i, "priority") is { Length: > 0 } pr)
+        {
+            if (ParsePriority(pr) is { } parsed) priority = parsed;
+            else problems.Add($"Priority \"{pr}\" is not one the board knows (Lowest, Low, Normal, High, Critical): tickets come in at {DefaultPriority}.");
+        }
         return new IntakeConfig(i.TryGetProperty("enabled", out var e) && e.ValueKind == JsonValueKind.True,
-            sources, limits, runbook.Length == 0 ? null : runbook, problems);
+            sources, limits, runbook.Length == 0 ? null : runbook, problems, priority);
     }
+
+    /// <summary>A priority by its name, any case; null for anything else, numbers included.</summary>
+    public static TicketPriority? ParsePriority(string? s) =>
+        !string.IsNullOrWhiteSpace(s) && !s.Trim().All(char.IsDigit) && Enum.TryParse<TicketPriority>(s.Trim(), true, out var p)
+            && Enum.IsDefined(p) ? p : null;
 
     private static string Str(JsonElement o, string p) =>
         o.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? "").Trim() : "";

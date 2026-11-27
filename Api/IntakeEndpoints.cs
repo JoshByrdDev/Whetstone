@@ -7,6 +7,7 @@ using Whetstone.Services.Intake;
 namespace Whetstone.Api;
 
 public record SetIntakeMutedRequest(bool Muted);
+public record SetIntakePriorityRequest(string? Priority);
 
 /// <summary>A message for the stand-in queue: what a project's outbox would carry.</summary>
 public record IntakeStandInRequest(string Body, Dictionary<string, string>? Attributes = null, string? Source = null);
@@ -74,6 +75,7 @@ public static class IntakeEndpoints
                 problems = cfg.Problems,
                 limits = cfg.Limits,
                 cfg.Runbook,
+                priority = cfg.Priority.ToString(),
                 sources = cfg.Sources.Select(s =>
                 {
                     var st = status.Of(key, s.Name);
@@ -125,6 +127,7 @@ public static class IntakeEndpoints
             return Results.Ok(new
             {
                 cfg.Enabled, cfg.Problems, newPerHour = cfg.Limits.NewPerHour, newPerDay = cfg.Limits.NewPerDay, cfg.Runbook,
+                priority = cfg.Priority.ToString(),
                 sources = cfg.Sources.Select(s => new
                 {
                     s.Name, s.Kind, s.QueueUrl, s.Region, s.AccessKeyId, s.PollSeconds, s.ServiceUrl,
@@ -139,6 +142,15 @@ public static class IntakeEndpoints
             if (!registry.IsEnabled(key)) return Results.NotFound();
             var (saved, problems) = IntakeConfigWriter.Write(registry.Paths.ProjectConfig(key), input);
             return saved is null ? Results.BadRequest(new { error = string.Join(" ", problems), problems }) : Results.Ok(new { saved = true });
+        });
+
+        // The Intake page's priority picker: what every ticket intake files comes in at. Only that key changes.
+        app.MapPut("/api/projects/{key}/intake/priority", (string key, SetIntakePriorityRequest req, ProjectRegistry registry) =>
+        {
+            if (!registry.IsEnabled(key)) return Results.NotFound();
+            var (saved, problems) = IntakeConfigWriter.WritePriority(registry.Paths.ProjectConfig(key), req.Priority ?? "");
+            return saved is null ? Results.BadRequest(new { error = string.Join(" ", problems), problems })
+                : Results.Ok(new { priority = saved.Priority.ToString() });
         });
 
         // "Test connection": the queue's attributes, and nothing else.

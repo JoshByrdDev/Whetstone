@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useProjectList, ProjectPicker } from './ProjectPicker';
-import { GhostButton, PageHead, Panel, SectionRule } from './ui';
+import { Chip, GhostButton, PageHead, Panel, SectionRule } from './ui';
 import { MONO } from './orbit';
 import { Empty, Stat, TD, TH, NUM, ago, pct } from './metrics/parts';
 import { TicketDrawer } from './Board';
 import type { DashboardState } from '../types/events';
-import { CHANNEL_LABEL, getIntake, pollIntake, setIntakeMuted, testIntakeSource } from '../api/intake';
+import { CHANNEL_LABEL, getIntake, pollIntake, setIntakeMuted, setIntakePriority, testIntakeSource } from '../api/intake';
+import { PRIORITIES } from '../types/tickets';
+import type { Priority } from '../types/tickets';
 import type { IntakePage, IntakeSourceView } from '../api/intake';
 
 /**
@@ -55,6 +57,14 @@ export function IntakePanel({ state }: { state: DashboardState }) {
     await load();
   };
 
+  const choosePriority = async (p: Priority) => {
+    if (!project || page?.priority === p) return;
+    setPage(prev => (prev ? { ...prev, priority: p } : prev));
+    try { await setIntakePriority(project, p); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    await load();
+  };
+
   const c = page?.counts;
   return (
     <div className="mx-auto max-w-7xl px-3 py-4 sm:px-6">
@@ -83,6 +93,16 @@ export function IntakePanel({ state }: { state: DashboardState }) {
                 {page.sources.map(s => <SourceCard key={s.name} s={s} note={said[s.name]} onTest={() => test(s)} />)}
               </div>
             )}
+          </section>
+
+          <section className="min-w-0">
+            <SectionRule title="Priority" meta="what every ticket intake files comes in at" />
+            <div className="flex flex-wrap gap-2">
+              {PRIORITIES.map(p => (
+                <Chip key={p} on={page.priority === p} onClick={() => void choosePriority(p)}
+                  title={`File intake's tickets at ${p}. Tickets already filed keep theirs.`}>{p}</Chip>
+              ))}
+            </div>
           </section>
 
           {c && (

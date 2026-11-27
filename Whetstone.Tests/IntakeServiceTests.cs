@@ -102,6 +102,19 @@ public class IntakeServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_ticket_comes_in_at_the_projects_intake_priority_High_unless_it_is_set()
+    {
+        SendSentry();
+        await Poll();
+        Assert.Equal(TicketPriority.High, Assert.Single(await Tickets()).Priority);
+
+        _cfg = _cfg with { Priority = TicketPriority.Low };
+        SendAlarm();
+        await Poll();
+        Assert.Equal(TicketPriority.Low, (await Tickets()).Last().Priority);
+    }
+
+    [Fact]
     public async Task A_repeat_is_a_note_at_most_once_an_hour_not_a_ticket()
     {
         SendSentry();

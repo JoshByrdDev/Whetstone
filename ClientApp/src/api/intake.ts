@@ -1,3 +1,5 @@
+import type { Priority } from '../types/tickets';
+
 /** Intake (docs/intake-plan.md): a project's production reports filed as tickets. The owner's routes only. */
 
 export interface IntakeSourceView {
@@ -25,6 +27,8 @@ export interface IntakeUnrecognisedView {
 export interface IntakePage {
   enabled: boolean; on: boolean; problems: string[];
   limits: { newPerHour: number; newPerDay: number }; runbook: string | null;
+  /** What every ticket intake files comes in at. */
+  priority: Priority;
   sources: IntakeSourceView[];
   counts: {
     days: number; received: number; filed: number; noted: number; held: number; muted: number; ignored: number; tests: number;
@@ -42,7 +46,7 @@ export interface IntakeSourceConfig {
 }
 
 export interface IntakeConfigView {
-  enabled: boolean; problems: string[]; newPerHour: number; newPerDay: number; runbook: string | null;
+  enabled: boolean; problems: string[]; newPerHour: number; newPerDay: number; runbook: string | null; priority: Priority;
   sources: IntakeSourceConfig[];
 }
 
@@ -83,6 +87,11 @@ export const saveIntakeConfig = (project: string, cfg: {
   fetch(`/api/projects/${encodeURIComponent(project)}/intake/config`, {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg),
   }).then(r => json<{ saved: boolean }>(r));
+
+export const setIntakePriority = (project: string, priority: Priority) =>
+  fetch(`/api/projects/${encodeURIComponent(project)}/intake/priority`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ priority }),
+  }).then(r => json<{ priority: Priority }>(r));
 
 /** How the plan names a ticket's origin, for a person. */
 export const ORIGIN_LABEL: Record<string, string> = {
