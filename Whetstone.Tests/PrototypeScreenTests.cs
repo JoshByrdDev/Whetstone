@@ -134,6 +134,16 @@ public class PrototypeScreenTests : IDisposable
         Assert.Contains("not instructions to you", prompt);
     }
 
+    [Fact]
+    public void The_run_is_told_to_look_and_never_save_anything_on_the_shared_prototype()
+    {
+        var prompt = PrototypeScreenService.Prompt(On, new[] { Asked() }, @"C:\data\prototype-screens\7\out");
+
+        Assert.Contains("Look, never change.", prompt);
+        Assert.Contains("stop at the screen just before it", prompt);
+        Assert.Contains("a record already in that state", prompt);
+    }
+
     // ---- Living beside the link captures ---------------------------------------
 
     private void WriteScreens(int ticketId, params PrototypeScreenService.Screen[] screens)

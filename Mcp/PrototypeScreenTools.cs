@@ -21,6 +21,7 @@ public class PrototypeScreenTools
     [McpServerTool(Name = "request_prototype_screens"), Description(
         "Ask the board to photograph screens of this project's prototype for the ticket. You may not open the prototype yourself - it is off this machine - so the board sends a browser-only agent of its own, which logs in with the prototype's demo logins and finds each screen from your description. " +
         "Ask for every screen this ticket changes, and any you need to compare against, as early as you know you need them - planning, not after the build. " +
+        "The run only looks: it opens menus and dialogs but never confirms, saves or deletes anything on the prototype, so ask for a dialog open, or a record already in the state you want - not for what appears only after an action is carried out. " +
         "It answers at once; a run takes a few minutes. Carry on with work that does not depend on the pictures, then call prototype_screens (with waitSeconds) to collect them. Screens already taken under the same name are not taken again unless again is true. " +
         "A refusal says why the board cannot take them for this project - then the prompt's rule stands: block and ask the owner for screenshots.")]
     public static async Task<object> RequestPrototypeScreens(TicketService svc, PrototypeScreenService screens,
