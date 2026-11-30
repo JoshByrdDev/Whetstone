@@ -62,6 +62,13 @@ $cases = @(
     @{ Expect='allow'; Tool='PowerShell'; Cmd="Get-ChildItem 'C:\Program Files' -Recurse -Filter tf.exe | Select-Object -First 1" },
     @{ Expect='allow'; Tool='Bash'; Cmd='git commit -m "Never run tf checkin from a worker"' },
     @{ Expect='allow'; Tool='Bash'; Cmd="git commit -F - <<'EOF'`nKeep the build script, and never tf checkin`nEOF" },
+    # Every *.localhost name is loopback, at any depth - but only as the end of the name.
+    @{ Expect='allow'; Tool='Bash'; Cmd='curl -s http://app.localhost:5000/api/health' },
+    @{ Expect='allow'; Tool='Bash'; Cmd='curl -s http://api.app.localhost:5000/api/health' },
+    @{ Expect='allow'; Tool='mcp__playwright__browser_navigate'; Url='http://api.app.localhost:5000/board' },
+    @{ Expect='deny';  Tool='Bash'; Cmd='curl -s http://api.app.localhost.example.com/api/health' },
+    @{ Expect='deny';  Tool='Bash'; Cmd='curl -s http://api.applocalhost.com/api/health' },
+    @{ Expect='deny';  Tool='Bash'; Cmd='curl -s http://evil.example.com/.localhost' },
     # A pnpm monorepo on Postgres in docker, reached by a connection URL.
     @{ Expect='allow'; Tool='Bash'; Cmd='DATABASE_URL=postgres://app:app@localhost:5433/app_qa pnpm db:reset' },
     @{ Expect='allow'; Tool='Bash'; Cmd='DATABASE_URL=postgres://app:app@localhost:5433/app_qa pnpm --filter @app/web exec next dev -p 53547' },

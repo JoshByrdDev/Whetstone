@@ -115,7 +115,8 @@ catch {
 
 # ---- What counts as local --------------------------------------------------
 
-$localHostPattern = '^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|[A-Za-z0-9_-]+\.localhost|\.|\(local\)|\(localdb\)[^\s]*)$'
+# Any name ending in .localhost is loopback however many labels it has (RFC 6761).
+$localHostPattern = '^(?:localhost|127(?:\.\d{1,3}){3}|0\.0\.0\.0|\[?::1\]?|host\.docker\.internal|(?:[A-Za-z0-9_-]+\.)+localhost|\.|\(local\)|\(localdb\)[^\s]*)$'
 
 # A name with no dot in it cannot be resolved on the public internet - it is a docker
 # compose service, a LAN name, or a SQL Server instance alias. A docker stack reaches its
