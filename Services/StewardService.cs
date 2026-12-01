@@ -582,6 +582,8 @@ public partial class StewardService
                     tickets = mine.Where(t => t.PlanUnit == x.u.Number && StewardProgress.OutcomesOf(t).Contains(x.o))
                         .Select(t => $"#{t.Id} {t.Phase}"),
                 }),
+            // Open slices with outcomes left and nothing at all in hand for them.
+            stalled = await StalledAsync(cfg!, plan, states, mine, waiting, ownerTodos, ct) is { Count: > 0 } st ? st : null,
             waitingOnOwner = waiting.Select(q => new { q.Key, q.Question, q.HeldUp, asked = q.AskedAt }),
             // The owner's to-do list for this project, open and waiting: what only they can do. Read it
             // before adding to it (owner_todo_add refuses a likely duplicate); closing one is theirs.
@@ -1645,7 +1647,8 @@ public partial class StewardService
             return Refuse("duplicate", $"Ticket {same.Id} ({same.Phase}) already has this title.");
         var dependsOn = (d.DependsOn ?? Array.Empty<int>()).Distinct().ToList();
         if (dependsOn.Where(id => all.All(t => t.Id != id)).ToList() is { Count: > 0 } missing)
-            return Refuse("bad-request", $"It depends on tickets that do not exist here: {string.Join(", ", missing)}.");
+            return Refuse("bad-request", $"It depends on tickets that are not this project's: {string.Join(", ", missing)}. "
+                + "A slice holds only its own project's work. An outcome only another project can build is a question for the owner: ask whether to take it out of the slice.");
         var (needs, needsError) = cfg.NeedsFrom(d.Needs);
         if (needsError is not null) return Refuse("bad-request", needsError);
 
@@ -2421,6 +2424,8 @@ public partial class StewardService
         var joined = unit is null ? null : string.Join(", ", picked);
         if (t.PlanUnit == unit && (t.PlanOutcomes ?? "") == (joined ?? ""))
             return new StewardReply("unchanged");
+        if (unit is { } into && t.PlanUnit != unit && await SliceBoundary.LinkRefusalAsync(_db, t, into, ct) is { } across)
+            return Refuse("other-project", across);
 
         var was = t.PlanUnit;
         t.PlanUnit = unit;

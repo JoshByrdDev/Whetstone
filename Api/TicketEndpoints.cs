@@ -834,7 +834,9 @@ public static class TicketEndpoints
         // Record a block someone found while working. The tracker never has to know about it.
         app.MapPost("/api/tickets/{id:int}/dependencies", async (int id, AddDependencyRequest req, TicketDependencyService deps) =>
         {
-            var dep = await deps.AddLocalAsync(id, req.BlockerIssueKey, req.BlockerTicketId, req.Note);
+            TicketDependency? dep;
+            try { dep = await deps.AddLocalAsync(id, req.BlockerIssueKey, req.BlockerTicketId, req.Note); }
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
             return dep is null
                 ? Results.BadRequest(new { error = "Need a blocker (issue key or #ticket id) on a ticket that exists, and a ticket cannot wait on itself." })
                 : Results.Ok(new { dep.Id });
@@ -842,8 +844,10 @@ public static class TicketEndpoints
 
         // The human verdict that outranks the tracker. null = follow the tracker again.
         app.MapPut("/api/dependencies/{depId:int}", async (int depId, SetDependencyOverrideRequest req, TicketDependencyService deps) =>
-            await deps.SetOverrideAsync(depId, req.Override, req.Note)
-                ? Results.Ok(new { updated = true }) : Results.NotFound());
+        {
+            try { return await deps.SetOverrideAsync(depId, req.Override, req.Note) ? Results.Ok(new { updated = true }) : Results.NotFound(); }
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+        });
 
         app.MapDelete("/api/dependencies/{depId:int}", async (int depId, TicketDependencyService deps) =>
             await deps.DeleteAsync(depId) ? Results.Ok(new { deleted = true }) : Results.NotFound());
@@ -1263,11 +1267,17 @@ public static class TicketEndpoints
 
             // Pass the NORMALISED key on, not the raw one - "" still means unlink, and anything else
             // has to reach the database in the form the resolver will later look it up by.
-            var t = await svc.UpdateAsync(id, req.Title, req.Description,
-                req.IssueKey is null ? null : (normalized ?? ""),
-                issueUrl, req.Branch, req.ProjectKey,
-                req.RequiresSpeculationReview, req.RequiresImplementationReview, req.MasterNotes, req.SkipQaTesting,
-                priority, req.ShortLoopReview, req.SkipClassroomAnalysis, req.FullQaRequired, needs, req.RequiresRouteReview);
+            Ticket? t;
+            try
+            {
+                t = await svc.UpdateAsync(id, req.Title, req.Description,
+                    req.IssueKey is null ? null : (normalized ?? ""),
+                    issueUrl, req.Branch, req.ProjectKey,
+                    req.RequiresSpeculationReview, req.RequiresImplementationReview, req.MasterNotes, req.SkipQaTesting,
+                    priority, req.ShortLoopReview, req.SkipClassroomAnalysis, req.FullQaRequired, needs, req.RequiresRouteReview);
+            }
+            // A ticket of a slice does not move to another project (SliceBoundary).
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
             if (t is null) return Results.NotFound();
             var r = await resolver.ResolveAsync(t);
             return Results.Ok(TicketMapper.ToDetail(t, r.Title, r.Description, r.Unavailable, tracker: tracker));

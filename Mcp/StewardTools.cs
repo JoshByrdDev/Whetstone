@@ -53,7 +53,7 @@ public class StewardTools
     [McpServerTool(Name = "steward_status"), Description(
         "The board as it stands: every open ticket with its phase, what it waits on and any question it asked; the limits " +
         "and how much of each is used; the slices and which are agreed; every outcome " +
-        "not yet Done in every agreed slice, with its state, note and tickets; what is waiting on the owner; your open ticket notes (ticketNotes), your rulings in force, facts " +
+        "not yet Done in every agreed slice, with its state, note and tickets; open slices nothing is in hand for (stalled: file, or ask); what is waiting on the owner; your open ticket notes (ticketNotes), your rulings in force, facts " +
         "not yet in the notes store (learnedPending), and what the last three runs did (recentRuns). Changes nothing.")]
     public static Task<StewardReply> Status(StewardService s, [Description("The project key.")] string project) =>
         s.StatusAsync(project);
@@ -228,7 +228,7 @@ public class StewardTools
         [Description("Which of that slice's outcomes this ticket delivers, by id, like [\"A2\"].")] string[] outcomes,
         [Description("One line, 10 to 110 characters.")] string title,
         [Description("The whole ask, with 'Acceptance criteria' and 'Out of scope' parts.")] string description,
-        [Description("Ids of tickets that must be merged before this one starts.")] int[]? dependsOn = null,
+        [Description("Ids of this project's tickets that must be merged before this one starts.")] int[]? dependsOn = null,
         [Description("Lowest, Low, Normal or High. Omit for Normal. Critical is the owner's.")] string? priority = null,
         [Description("True when nothing in the change can be exercised by running the app, so its tester reads the diff and " +
                      "runs nothing and its own tests are the proof. When unsure, leave it false.")] bool codeReviewOnly = false,

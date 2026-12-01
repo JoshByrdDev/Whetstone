@@ -56,7 +56,10 @@ The cause they share: **the board's unit of delivery is the plan, while the owne
    as one piece, when the owner releases it.
 3. **A decision lives as long as its slice.** Open slice: in force. Released: history, readable,
    numbered for good, and kept up by nobody.
-4. **What outlives a slice is promoted, never assumed.** A short conventions file, edited by the
+4. **A slice holds only its own project's work.** Every outcome is built in the slice's own repo, by
+   that project's tickets. Work another project has to do is a slice on that project, and this
+   slice is proven against a stand-in. (Owner, 2026-11-30; section 8.)
+5. **What outlives a slice is promoted, never assumed.** A short conventions file, edited by the
    owner, holds the rules that every slice must keep. Nothing reaches it without the owner's yes.
 
 ## 1. Slices, with no plan around them
@@ -402,6 +405,39 @@ the story with those captures.
 slice 2's story: an invite now ..."), and the old story stays as what was delivered and proven on
 its date.
 
+## 8. One project
+
+A slice was once agreed with outcomes that an owner's decision said another project's board would
+build. Nothing could: its steward files only its own project's tickets, the other project had no
+steward, and no question was raised. The reason went into each run's summary, which nobody acts on,
+while the slice's walk-through, its release and the slices waiting on that release all stood still.
+So a slice never holds another project's work, and what can be is a refusal (`SliceBoundary`):
+
+- **A dependency** between two projects' tickets is refused when either is in an open slice, adding
+  one (`AddLocalAsync`) or switching one back on. Two tickets in no open slice may still wait on each
+  other: that holds nothing but the two of them, and the board shows it. A ticket of a released or
+  abandoned slice counts as in none, because its work is in the base or dropped.
+- **A link** to a slice (`LinkTicketAsync`) is refused while the ticket has such a dependency. The
+  slice and its outcomes are always read from the ticket's own project.
+- **A move** to another project is refused for a ticket of a slice, whose number would name the other
+  project's slice there, and for one whose dependencies would then cross a slice's edge.
+- **Filing** (`steward_create`) takes dependencies of the project's own tickets only, as it always has.
+
+Two things are not refused. A link the tracker reports is the tracker's, read on every refresh: one
+that crosses projects is recorded and shown with the blocker's project (`otherProject`, in the
+steward's `waitingOn`), and the owner switches it off. And nothing reads a spec's words for another
+project when it is drafted or agreed: an outcome is prose, a slice may well name another project
+because it talks to one, and a rule matching names would refuse honest specs and miss the rest. That
+half is the template's, the skill's and the steward's prompt.
+
+One that slips through shows itself. `steward_status` lists `stalled` slices: open, outcomes left
+besides the walk-through, and no open ticket, waiting question, open to-do or open parent - facts
+the board has, whatever the cause. The steward's rule is to ask the owner in that run, once, offering to
+take the outcome out. The answer is a decision of the slice, and rewords the story sentence that
+rests on it, as any answer does (section 7). The outcome's line stays in the spec as it was agreed, the
+register outranks it, and the steward calls it done with a note naming the decision, so the
+walk-through is filed without it. An owner who would rather the line went edits the spec.
+
 ## Moving a project that already exists
 
 The owner chose to finish the slices already in flight first. For a project on the old shape:
@@ -468,6 +504,8 @@ live board, since pieces 1 to 3 change what every worker's git does.
    2026-11-09.)
 4. **A slice may be built on one other open slice, never two**, and only one level deep. A slice
    that needs two unreleased slices waits for one of them. (Owner, 2026-11-09.)
+5. **A slice holds only its own project's work.** Cross-project work inside a slice is not possible.
+   (Owner, 2026-11-30; section 8.)
 
 ## Open for the build
 

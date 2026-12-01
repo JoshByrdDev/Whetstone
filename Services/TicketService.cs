@@ -895,6 +895,8 @@ public class TicketService
     {
         var t = await _db.Tickets.FindAsync(id);
         if (t is null) return null;
+        if (projectKey is not null && await SliceBoundary.MoveRefusalAsync(_db, t, projectKey) is { } cannotMove)
+            throw new ArgumentException(cannotMove);
 
         // The route gate, on a discovery only. Last on the list for the reason the other gates are
         // out of a positional MCP call's reach: whether the owner looks is the owner's call.

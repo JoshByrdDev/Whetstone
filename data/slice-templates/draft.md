@@ -32,7 +32,9 @@ in a later unit. Once agreed, only the owner's answers change it; once built, no
 ## Outcomes
 
 Each outcome is one thing that is true when the unit is done, written so a tester could check it.
-An outcome is not a task and not a layer: "a person can do X", never "add a table for X". Its id
+An outcome is not a task and not a layer: "a person can do X", never "add a table for X". Every
+outcome is built in this slice's own repo, by this project's tickets: what another project has to
+build is a slice on that project, and the outcome here is proven against a stand-in. Its id
 is a letter for its group and a number, and tickets are filed against ids, so an id is never
 reused or renumbered once the unit is agreed.
 
@@ -54,7 +56,8 @@ What is checked across the whole unit once its outcomes are built, before it is 
 
 ## Not in this unit
 
-What somebody might expect here and will not find, and which later unit has it.
+What somebody might expect here and will not find, and which later unit has it - or which other
+project, when the work is that project's: it is a slice there, and never an outcome of this one.
 
 ## To decide
 

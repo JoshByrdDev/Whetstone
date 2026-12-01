@@ -32,11 +32,13 @@ public class TicketDependencyService
     /// <summary>A blocker resolved as far as we can, and whether it is out of the way.</summary>
     /// <param name="LocalTicketId">The blocker's own ticket here, when it has one.</param>
     /// <param name="Satisfied">True when this no longer blocks: the local ticket is Done, or the external issue is in a done status.</param>
+    /// <param name="OtherProject">The blocker's project, when it is not the waiting ticket's own.</param>
     /// <param name="Unknown">True when nothing is known about the blocker's state - see <see cref="IsSatisfied"/> for why that does not block.</param>
     public record ResolvedBlocker(
         int Id, string Label, string? IssueKey, int? LocalTicketId,
         DependencyOrigin Origin, bool? Override, string? Note,
-        string? Status, bool Satisfied, bool Unknown);
+        string? Status, bool Satisfied, bool Unknown,
+        string? OtherProject = null);
 
     /// <summary>
     /// Whether a dependency counts at all. A row exists to record something; the override is the
@@ -90,6 +92,8 @@ public class TicketDependencyService
             .ToDictionaryAsync(t => t.IssueKey!, t => t);
         var byId = await _db.Tickets.Where(t => ids.Contains(t.Id)).ToDictionaryAsync(t => t.Id, t => t);
 
+        var projects = await _db.Tickets.Where(t => ticketIds.Contains(t.Id))
+            .Select(t => new { t.Id, t.ProjectKey }).ToDictionaryAsync(t => t.Id, t => t.ProjectKey);
         foreach (var d in deps)
         {
             Ticket? blocker = null;
@@ -103,7 +107,8 @@ public class TicketDependencyService
 
             if (!result.TryGetValue(d.TicketId, out var list)) result[d.TicketId] = list = new();
             list.Add(new ResolvedBlocker(d.Id, label, d.BlockerIssueKey, blocker?.Id, d.Origin, d.Override,
-                d.Note, blocker is not null ? blocker.Phase.ToString() : d.BlockerStatus, satisfied, unknown));
+                d.Note, blocker is not null ? blocker.Phase.ToString() : d.BlockerStatus, satisfied, unknown,
+                blocker is not null && projects.TryGetValue(d.TicketId, out var own) && own != blocker.ProjectKey ? blocker.ProjectKey : null));
         }
 
         return result;
@@ -159,7 +164,11 @@ public class TicketDependencyService
 
     // ---- Local edits (the half the tracker never touches) -----------------------
 
-    /// <summary>Record a block a person found. Idempotent on the same blocker.</summary>
+    /// <summary>
+    /// Record a block a person found. Idempotent on the same blocker. Throws
+    /// <see cref="ArgumentException"/>, saying why, for one that would make a slice wait on another
+    /// project's work or the other way round (<see cref="SliceBoundary"/>).
+    /// </summary>
     public async Task<TicketDependency?> AddLocalAsync(int ticketId, string? blockerIssueKey, int? blockerTicketId, string? note)
     {
         var ticket = await _db.Tickets.FirstOrDefaultAsync(t => t.Id == ticketId);
@@ -177,6 +186,7 @@ public class TicketDependencyService
         if (blockerIssueKey is null && blockerTicketId is null) return null;
         // A ticket waiting on itself would never be claimable again, and no phase move could fix it.
         if (blockerTicketId == ticketId) return null;
+        await RefuseAcrossSliceAsync(ticket, blockerIssueKey, blockerTicketId);
 
         // A person putting a found bug ahead of the ticket it was found on has overruled the board's
         // hold the other way round (HoldForFinderAsync). Left on, the two would wait on each other
@@ -212,6 +222,14 @@ public class TicketDependencyService
         _db.TicketDependencies.Add(dep);
         await _db.SaveChangesAsync();
         return dep;
+    }
+
+    private async Task RefuseAcrossSliceAsync(Ticket waiting, string? blockerIssueKey, int? blockerTicketId)
+    {
+        var blockers = await _db.Tickets.AsNoTracking()
+            .Where(t => blockerTicketId != null ? t.Id == blockerTicketId : t.IssueKey == blockerIssueKey).ToListAsync();
+        foreach (var b in blockers)
+            if (await SliceBoundary.DependencyRefusalAsync(_db, waiting, b) is { } no) throw new ArgumentException(no);
     }
 
     /// <summary>
@@ -260,12 +278,16 @@ public class TicketDependencyService
     /// <summary>
     /// Switch a dependency off (or back on) without deleting it. A tracker-derived block that a
     /// person has dismissed must stay recorded as dismissed - deleting the row would just let the
-    /// next refresh put it straight back.
+    /// next refresh put it straight back. Switching one on is held to what adding one is.
     /// </summary>
     public async Task<bool> SetOverrideAsync(int dependencyId, bool? value, string? note)
     {
         var dep = await _db.TicketDependencies.FirstOrDefaultAsync(d => d.Id == dependencyId);
         if (dep is null) return false;
+        // Following the tracker again is not a person saying it counts, and is always allowed there.
+        if ((value == true || (value is null && dep.Origin != DependencyOrigin.Tracker))
+            && await _db.Tickets.AsNoTracking().FirstOrDefaultAsync(t => t.Id == dep.TicketId) is { } waiting)
+            await RefuseAcrossSliceAsync(waiting, dep.BlockerIssueKey, dep.BlockerTicketId);
         dep.Override = value;
         if (note is not null) dep.Note = note;
         await _db.SaveChangesAsync();
