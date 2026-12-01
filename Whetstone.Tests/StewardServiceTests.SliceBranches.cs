@@ -212,6 +212,97 @@ public partial class StewardServiceTests
         Assert.Equal("owner", (await In(s => s.MergeAsync("alpha", id))).Answer);
     }
 
+    private async Task<string> CardOf(int id) =>
+        System.Text.Json.JsonSerializer.Serialize((await In(s => s.OwnerFlagsAsync("alpha", id))).Data);
+
+    [Fact]
+    public async Task A_catch_ups_card_raises_only_the_flags_its_merge_would_stop_on()
+    {
+        _git.Files = new[] { "src/notify.ts", "infra/stack.ts", "infra/dns.ts" };
+        _git.CatchUpOwn = new[] { "src/notify.ts", "infra/dns.ts" };
+        var id = await CatchUpAtReview();
+        await Begin();
+        var card = await CardOf(id);
+        Assert.Contains("infra/dns.ts", card);
+        Assert.DoesNotContain("infra/stack.ts", card);
+
+        // Nothing of its own is never-merged: nothing to show, and nothing to clear.
+        _git.CatchUpOwn = new[] { "src/notify.ts" };
+        Assert.DoesNotContain("never-merged-here", await CardOf(id));
+        Assert.Equal("not-raised", (await In(s => s.OwnerClearsFlagAsync("alpha", id, "never-merged-here"))).Answer);
+    }
+
+    [Fact]
+    public async Task A_catch_ups_clearance_holds_when_its_tip_moves_and_what_it_decided_does_not()
+    {
+        // The parent was merged in again: the whole change moved, and more of the parent's own files with it.
+        _git.Files = new[] { "src/notify.ts", "infra/stack.ts", "infra/dns.ts" };
+        _git.CatchUpOwn = new[] { "infra/dns.ts" };
+        _git.PathsChangeIds["infra/dns.ts"] = "dns-change";
+        var id = await CatchUpAtReview();
+        await Begin();
+        Assert.Equal("cleared", (await In(s => s.OwnerClearsFlagAsync("alpha", id, "never-merged-here"))).Answer);
+
+        _git.ChangeId = "change-2";
+        _git.Tip = "tip-after-merge";
+        _git.Files = new[] { "src/notify.ts", "infra/stack.ts", "infra/dns.ts", "infra/jobs.ts" };
+        Assert.Contains("\"cleared\":true", await CardOf(id));
+        Assert.Equal("merged", (await In(s => s.MergeAsync("alpha", id))).Answer);
+    }
+
+    [Fact]
+    public async Task A_catch_ups_clearance_lapses_when_what_it_decided_changes_and_the_card_says_so()
+    {
+        _git.Files = new[] { "infra/stack.ts", "infra/dns.ts" };
+        _git.CatchUpOwn = new[] { "infra/dns.ts" };
+        _git.PathsChangeIds["infra/dns.ts"] = "dns-change";
+        var id = await CatchUpAtReview();
+        await Begin();
+        await In(s => s.OwnerClearsFlagAsync("alpha", id, "never-merged-here"));
+
+        _git.ChangeId = "change-2";
+        _git.PathsChangeIds["infra/dns.ts"] = "dns-change-reworked";
+        Assert.Contains("\"cleared\":false", await CardOf(id));
+        Assert.Equal("owner", (await In(s => s.MergeAsync("alpha", id))).Answer);
+        Assert.Equal("cleared", (await In(s => s.OwnerClearsFlagAsync("alpha", id, "never-merged-here"))).Answer);
+        Assert.Equal("merged", (await In(s => s.MergeAsync("alpha", id))).Answer);
+    }
+
+    [Fact]
+    public async Task A_catch_ups_clearance_does_not_cover_a_file_the_owner_was_not_shown_though_the_change_reads_the_same()
+    {
+        // The parent changed infra/stack.ts again and the catch-up merged it keeping the old text: its
+        // diff against the slice is the same, and the file is now one it decided.
+        _git.Files = new[] { "infra/stack.ts", "infra/dns.ts" };
+        _git.CatchUpOwn = new[] { "infra/dns.ts" };
+        var id = await CatchUpAtReview();
+        await Begin();
+        await In(s => s.OwnerClearsFlagAsync("alpha", id, "never-merged-here"));
+
+        _git.CatchUpOwn = new[] { "infra/dns.ts", "infra/stack.ts" };
+        Assert.Contains("\"cleared\":false", await CardOf(id));
+        Assert.Equal("owner", (await In(s => s.MergeAsync("alpha", id))).Answer);
+        // And the owner can clear what it is now, on the same change.
+        Assert.Equal("cleared", (await In(s => s.OwnerClearsFlagAsync("alpha", id, "never-merged-here"))).Answer);
+        Assert.Contains("\"cleared\":true", await CardOf(id));
+        Assert.Equal("merged", (await In(s => s.MergeAsync("alpha", id))).Answer);
+    }
+
+    [Fact]
+    public async Task A_clearance_given_for_a_catch_ups_whole_change_still_holds_for_its_own_files_in_that_change()
+    {
+        // Cleared before its own files could be told apart: the owner was shown all of them.
+        _git.Files = new[] { "infra/stack.ts", "infra/dns.ts" };
+        _git.CatchUpOwn = null;
+        var id = await CatchUpAtReview();
+        await Begin();
+        await In(s => s.OwnerClearsFlagAsync("alpha", id, "never-merged-here"));
+
+        _git.CatchUpOwn = new[] { "infra/dns.ts" };
+        Assert.Contains("\"cleared\":true", await CardOf(id));
+        Assert.Equal("merged", (await In(s => s.MergeAsync("alpha", id))).Answer);
+    }
+
     [Fact]
     public async Task A_catch_up_behind_its_slice_is_brought_up_by_merging_the_slice_in()
     {

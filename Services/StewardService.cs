@@ -620,6 +620,17 @@ public partial class StewardService
 
     // ---- finished tickets ----------------------------------------------------------
 
+    /// <summary>
+    /// The change as its flags are judged on it, by everything that judges them: the steward's review,
+    /// the owner's card, the owner's clearance and the merge. One of them reading it differently is a
+    /// clearance the card shows and the merge does not honour. A catch-up's change against its slice is
+    /// the other side's whole change, which passed its own flags where it merged, so what is put to the
+    /// flags is what the catch-up itself decided - the whole change when that cannot be told.
+    /// </summary>
+    private async Task<BranchChange> FlaggedChangeAsync(string projectKey, Ticket t, BranchChange change, CancellationToken ct) =>
+        t.IsCatchUp && await _git.CatchUpOwnFilesAsync(projectKey, t.Branch!, t.CatchUpFrom!, ct) is { } own
+            ? change with { Files = own } : change;
+
     private async Task<List<StewardFlag>> FlagsAsync(ProjectConfig cfg, Ticket t, BranchChange change, CancellationToken ct)
     {
         var flags = StewardFlags.BuiltIn(cfg.Steward, t, change, await _tickets.LastBackwardAtAsync(t.Id));
@@ -667,6 +678,21 @@ public partial class StewardService
         return id is null ? null : "files:" + string.Join("\n", paths) + "\n" + id;
     }
 
+    /// <summary>
+    /// Whether a clearance of this same change, given for <paramref name="cleared"/>, takes in what the
+    /// flag is about now. One given for the whole change does, and one given for files does when they
+    /// include every file the flag names now.
+    /// </summary>
+    private static bool Covers(string? cleared, string? now)
+    {
+        if (string.IsNullOrEmpty(cleared) || cleared == now) return true;
+        const string files = "files:";
+        if (now is null || !cleared.StartsWith(files, StringComparison.Ordinal) || !now.StartsWith(files, StringComparison.Ordinal)) return false;
+        // The last line is the change id of those files' diff, which is the same diff here.
+        static IEnumerable<string> Paths(string about) => about[files.Length..].Split('\n').SkipLast(1);
+        return Paths(now).All(Paths(cleared).ToHashSet(StringComparer.Ordinal).Contains);
+    }
+
     /// <summary>What a flag is about, as the record says it to a person.</summary>
     private static string Describe(StewardFlag f, BranchChange change) =>
         !string.IsNullOrWhiteSpace(f.About) ? f.About.Trim()
@@ -687,7 +713,15 @@ public partial class StewardService
         if (string.IsNullOrEmpty(change.ChangeId)) return (cleared, carried);
         var held = await _db.StewardClearances.AsNoTracking()
             .Where(c => c.ProjectKey == projectKey && c.TicketId == t.Id).ToListAsync(ct);
-        foreach (var c in held.Where(c => c.ChangeId == change.ChangeId && !NeverCleared.Contains(c.Flag))) cleared.Add(c.Flag);
+        foreach (var c in held.Where(c => c.ChangeId == change.ChangeId && !NeverCleared.Contains(c.Flag)))
+        {
+            // A catch-up's flags are about the files it decided, and those can grow while its diff against
+            // the slice reads the same (the other side moved, and was merged keeping the old text). The
+            // clearance is for what the owner was shown.
+            if (t.IsCatchUp && flags.FirstOrDefault(f => string.Equals(f.Flag, c.Flag, StringComparison.OrdinalIgnoreCase)) is { } f
+                && !Covers(c.About, await FingerprintAsync(projectKey, t, f, change, ct))) continue;
+            cleared.Add(c.Flag);
+        }
 
         foreach (var f in flags.Where(f => f.Owner && !cleared.Contains(f.Flag) && !NeverCleared.Contains(f.Flag)))
         {
@@ -755,7 +789,8 @@ public partial class StewardService
         if (t is null) return no!;
 
         var change = string.IsNullOrWhiteSpace(t.Branch) ? null : await _git.BranchChangeAsync(projectKey, t.Branch, ct);
-        var raised = change is null ? new List<StewardFlag>() : await FlagsAsync(cfg!, t, change, ct);
+        var flagged = change is null ? null : await FlaggedChangeAsync(projectKey, t, change, ct);
+        var raised = flagged is null ? new List<StewardFlag>() : await FlagsAsync(cfg!, t, flagged, ct);
         var lastBackward = await _tickets.LastBackwardAtAsync(t.Id);
         var said =t.Comments.Where(c => c.Author != AuthorKind.System).OrderBy(c => c.CreatedAt).ToList();
 
@@ -811,7 +846,7 @@ public partial class StewardService
                 ["changed"] = change is null ? "this ticket has no branch" : change,
                 ["flags"] = raised,
                 // Owner flags the owner has cleared for this change as it stands: merge does not stop on these.
-                ["clearedByOwner"] = change is null ? new List<string>() : (await ClearedAsync(projectKey, t, change, raised, ct)).Cleared.ToList(),
+                ["clearedByOwner"] = flagged is null ? new List<string>() : (await ClearedAsync(projectKey, t, flagged, raised, ct)).Cleared.ToList(),
             },
         };
 
@@ -907,14 +942,10 @@ public partial class StewardService
                 ? $"The slice has moved by {change.Behind} commit(s) since this catch-up was made. Bring it up with steward_rebase - for a catch-up that merges the slice into it, never a rebase - then merge again."
                 : $"The base has moved by {change.Behind} commit(s) since this branch was last rebased. Rebase it, then merge again.");
 
-        // A catch-up's change against its slice is the parent's whole change, which passed its own
-        // flags where it merged. What is put to the flags is what the catch-up itself decided.
-        var flagged = change;
-        if (t.IsCatchUp && await _git.CatchUpOwnFilesAsync(projectKey, t.Branch!, t.CatchUpFrom!, ct) is { } own)
-            flagged = change with { Files = own };
+        var flagged = await FlaggedChangeAsync(projectKey, t, change, ct);
         var flags = await FlagsAsync(cfg, t, flagged, ct);
-        var (cleared, carriedOver) = await ClearedAsync(projectKey, t, change, flags, ct);
-        await RecordCarriedClearancesAsync(projectKey, t, change, carriedOver, ct);
+        var (cleared, carriedOver) = await ClearedAsync(projectKey, t, flagged, flags, ct);
+        await RecordCarriedClearancesAsync(projectKey, t, flagged, carriedOver, ct);
         if (flags.Where(f => f.Owner && !cleared.Contains(f.Flag)).ToList() is { Count: > 0 } owners)
             return Refuse("owner", "These are the owner's to decide, not yours. Ask, and leave the ticket unmerged.", owners);
         if (flags.Where(f => f.Blocks).ToList() is { Count: > 0 } blocking)
@@ -2336,8 +2367,9 @@ public partial class StewardService
         var change = string.IsNullOrWhiteSpace(t.Branch) ? null : await _git.BranchChangeAsync(projectKey, t.Branch, ct);
         if (change is null || change.Ahead == 0) return new StewardReply("flags", null, new { tip = (string?)null, flags = Array.Empty<object>() });
 
-        var raised = await FlagsAsync(cfg!, t, change, ct);
-        var (cleared, _) = await ClearedAsync(projectKey, t, change, raised, ct);
+        var flagged = await FlaggedChangeAsync(projectKey, t, change, ct);
+        var raised = await FlagsAsync(cfg!, t, flagged, ct);
+        var (cleared, _) = await ClearedAsync(projectKey, t, flagged, raised, ct);
         var flags = raised.Where(f => f.Owner).Select(f => new
         {
             f.Flag, f.Say, f.Detail,
@@ -2363,18 +2395,29 @@ public partial class StewardService
         var change = string.IsNullOrWhiteSpace(t.Branch) ? null : await _git.BranchChangeAsync(projectKey, t.Branch, ct);
         if (change is null || change.Ahead == 0) return Refuse("nothing-to-merge", $"Ticket {ticketId} has no commits that the base lacks.");
         if (string.IsNullOrEmpty(change.ChangeId)) return Refuse("no-change", $"Ticket {ticketId}'s change could not be read, so there is nothing to tie a clearance to.");
-        var raised = (await FlagsAsync(cfg, t, change, ct)).FirstOrDefault(f => f.Owner && string.Equals(f.Flag, flag, StringComparison.OrdinalIgnoreCase));
+        var flagged = await FlaggedChangeAsync(projectKey, t, change, ct);
+        var raised = (await FlagsAsync(cfg, t, flagged, ct)).FirstOrDefault(f => f.Owner && string.Equals(f.Flag, flag, StringComparison.OrdinalIgnoreCase));
         if (raised is null) return Refuse("not-raised", $"'{flag}' is not raised as the owner's on ticket {ticketId} now.");
 
-        if (!await _db.StewardClearances.AnyAsync(c => c.ProjectKey == projectKey && c.TicketId == ticketId
-                && c.Flag == raised.Flag && c.ChangeId == change.ChangeId, ct))
+        // A flag that says what it is about is cleared for that too, so rework elsewhere keeps it.
+        var about = await FingerprintAsync(projectKey, t, raised, flagged, ct);
+        var had = await _db.StewardClearances.FirstOrDefaultAsync(c => c.ProjectKey == projectKey && c.TicketId == ticketId
+            && c.Flag == raised.Flag && c.ChangeId == change.ChangeId, ct);
+        if (had is null || (t.IsCatchUp && had.About != about))
         {
-            // A flag that says what it is about is cleared for that too, so rework elsewhere keeps it.
-            var about = await FingerprintAsync(projectKey, t, raised, change, ct);
-            _db.StewardClearances.Add(new StewardClearance
+            if (had is null)
+                _db.StewardClearances.Add(new StewardClearance
+                {
+                    ProjectKey = projectKey, TicketId = ticketId, Flag = raised.Flag, ChangeId = change.ChangeId, Sha = change.Tip, About = about,
+                });
+            else
             {
-                ProjectKey = projectKey, TicketId = ticketId, Flag = raised.Flag, ChangeId = change.ChangeId, Sha = change.Tip, About = about,
-            });
+                // The same change, and a catch-up's flag is about other files of it now (ClearedAsync):
+                // what the owner has just been shown is what they cleared.
+                had.About = about;
+                had.Sha = change.Tip;
+                had.At = DateTime.UtcNow;
+            }
             // The record says so, where the owner reads back what was decided about this ticket.
             _db.StewardEntries.Add(new StewardEntry
             {
@@ -2383,7 +2426,7 @@ public partial class StewardService
                     + (change.Tip is { Length: >= 7 } tip ? $" (at {tip[..7]})" : "")
                     + (about is null
                         ? ". It may be merged past this flag; rework lets the clearance lapse."
-                        : $". It may be merged past this flag while what it is about stays the same ({Describe(raised, change)}); a change to that lets the clearance lapse."),
+                        : $". It may be merged past this flag while what it is about stays the same ({Describe(raised, flagged)}); a change to that lets the clearance lapse."),
             });
             await StewardDue.MarkAsync(_db, projectKey, $"the owner cleared {raised.Flag} on #{ticketId}");
             await _db.SaveChangesAsync(ct);
