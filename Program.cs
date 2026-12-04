@@ -201,6 +201,10 @@ builder.Services.AddHostedService(sp => sp.GetRequiredService<PrototypeCaptureQu
 // Screens a phase asks for by what they show, taken by a browser-only agent of the board's own.
 builder.Services.AddSingleton<PrototypeScreenService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PrototypeScreenService>());
+// The prototype's own front-end code, fetched by the board on a phase's search
+// (read_prototype_source): plain GETs on the project's prototype hosts, a stand-in on a QA copy.
+builder.Services.AddSingleton<PrototypeSourceTransport>();
+builder.Services.AddSingleton<PrototypeSourceService>();
 builder.Services.AddSingleton<IssueContextBuilder>();
 // Reads and cleans up the per-ticket git worktrees the heartbeat creates. Creation lives in the
 // heartbeat (it owns branch naming); this side only lists, prunes and removes.

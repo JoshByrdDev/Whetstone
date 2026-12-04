@@ -23,7 +23,8 @@ public class PrototypeScreenTools
         "Ask for every screen this ticket changes, and any you need to compare against, as early as you know you need them - planning, not after the build. " +
         "The run only looks: it opens menus and dialogs but never confirms, saves or deletes anything on the prototype, so ask for a dialog open, or a record already in the state you want - not for what appears only after an action is carried out. " +
         "It answers at once; a run takes a few minutes. Carry on with work that does not depend on the pictures, then call prototype_screens (with waitSeconds) to collect them. Screens already taken under the same name are not taken again unless again is true. " +
-        "A refusal says why the board cannot take them for this project - then the prompt's rule stands: block and ask the owner for screenshots.")]
+        "A refusal, or a screen the run could not reach (one that appears only after a step that saves), is not yet a block: search the prototype's code for the screen's own words with read_prototype_source first. " +
+        "Only when neither answers what you need does the prompt's rule stand: block and ask the owner for screenshots.")]
     public static async Task<object> RequestPrototypeScreens(TicketService svc, PrototypeScreenService screens,
         [Description("The local ticket id.")] int ticketId,
         [Description("The screens to take: at most 6 at a time.")] ScreenAskInput[] screensWanted,
@@ -40,6 +41,8 @@ public class PrototypeScreenTools
             note = reply.Refusal is null
                 ? "Queued. Call prototype_screens with waitSeconds to collect them; each one taken is also listed by get_ticket as an attachment (capturedFrom set)."
                 : null,
+            whenNotTaken = reply.Refusal is not null || reply.Screens.Any(s => s.Status == PrototypeScreenService.Failed)
+                ? PrototypeSourceService.FailedScreenHint : null,
         };
     }
 
@@ -64,6 +67,7 @@ public class PrototypeScreenTools
             }).ToList(),
             stillTaking = list.Count(s => !s.Settled),
             note = list.Count == 0 ? "No screens have been asked for on this ticket - request_prototype_screens asks." : null,
+            whenNotTaken = list.Any(s => s.Status == PrototypeScreenService.Failed) ? PrototypeSourceService.FailedScreenHint : null,
         };
         if (!images) return body;
 
@@ -78,6 +82,38 @@ public class PrototypeScreenTools
                 f.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg"));
         }
         return new CallToolResult { Content = content };
+    }
+
+    [McpServerTool(Name = "read_prototype_source"), Description(
+        "Search this project's prototype's own front-end code for words a screen shows, and read the code around each. " +
+        "Use it when a prototype screen you need could not be photographed (request_prototype_screens refused it, or it appears only after a step that saves): " +
+        "the code still says where a control sits, when it shows, what clicking it opens and the exact copy of a dialog. " +
+        "The board fetches the code itself - the prototype's home page, its scripts and the chunks they import, with plain GETs from the project's listed prototype hosts only - and answers with search results; you open nothing off this machine. " +
+        "Search for the acceptance criteria's own copy, as the screen would spell it: a button label, a dialog title, a heading. Each hit comes back as about contextChars characters of code with the match marked /*>>*/ and /*<<*/, loosely broken into lines unless pretty is false. " +
+        "Code gives structure and copy, not looks: layout, spacing and colour still come from screenshots. Say in your hand-off what you read from source and for which screen. " +
+        "A public bundle may carry the prototype's public client keys (an analytics id, a backend's anon key): they are not yours to use - nothing in this pipeline calls the prototype's backend. " +
+        "A refusal or notReadable says why the board cannot read it for this project - then the prompt's rule stands: block and ask the owner for screenshots.")]
+    public static async Task<object> ReadPrototypeSource(TicketService svc, PrototypeSourceService source,
+        [Description("The local ticket id.")] int ticketId,
+        [Description("The strings to find, as the screen spells them - e.g. 'Sign agreement', 'Review and sign'. 1 to 8, each 3 to 200 characters. One not found as written is tried ignoring case, then as a bundle escapes it (an escaped or curly apostrophe, &amp;).")] string[] find,
+        [Description("Characters of code around each hit, 400 to 4000. Default 2400.")] int contextChars = PrototypeSourceService.DefaultContext,
+        [Description("Hits returned per string, 1 to 10. Default 4; the rest are counted in moreHits.")] int maxHitsPerString = PrototypeSourceService.DefaultHitsPerString,
+        [Description("False for the code exactly as served, rather than loosely broken into lines.")] bool pretty = true)
+    {
+        var t = await svc.GetAsync(ticketId);
+        if (t is null) return new { error = $"Ticket {ticketId} not found" };
+        var reply = await source.SearchAsync(t.ProjectKey, find ?? Array.Empty<string>(), contextChars, maxHitsPerString, pretty);
+        return new
+        {
+            refused = reply.Refusal,
+            notReadable = reply.NotReadable,
+            source = reply.Source,
+            finds = reply.Finds,
+            note = reply.Source is null ? null
+                : reply.Finds.All(f => f.Hits.Count == 0)
+                    ? "Nothing found. Try a shorter piece of the copy (a distinctive pair of words), or the text of a control beside it; JSX often splits a sentence around a value."
+                    : "Code, not a picture: read it for placement, conditions, what a click opens and the exact copy. Say in your hand-off what you read here.",
+        };
     }
 
     private static object Dto(PrototypeScreenService.Screen s) => new { s.Name, s.What, s.Status, s.Caption, s.Error };

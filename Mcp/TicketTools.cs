@@ -103,8 +103,9 @@ public class TicketTools
         var failed = screens.Where(s => s.Status == PrototypeScreenService.Failed).ToArray();
         if (failed.Length > 0)
             parts.Add("The board could not take " + string.Join("; ", failed.Select(s => $"'{s.Name}' ({s.Error?.TrimEnd('.')})"))
-                    + ". Ask again with a clearer description if the reason says the screen was not found; otherwise a screen nobody could "
-                    + "see is one to block on and ask the owner for, as the prompt says.");
+                    + ". Ask again with a clearer description if the reason says the screen was not found. "
+                    + PrototypeSourceService.FailedScreenHint
+                    + " A screen neither could answer is one to block on and ask the owner for, as the prompt says.");
         return string.Join(" ", parts);
     }
 

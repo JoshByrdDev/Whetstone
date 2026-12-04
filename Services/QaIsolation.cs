@@ -93,6 +93,9 @@ public sealed class QaIsolation
         // Not here: /api/tickets/{id}/prototype-captures. What reaches past the copy is the page a
         // capture opens, not the route, so PrototypeCaptureService refuses every link that is not on
         // this machine while the copy is isolated - and a copy can still prove a capture of its own.
+        // Not here either: read_prototype_source, a tool on the worker door. It has no route of its
+        // own to refuse, so PrototypeSourceTransport refuses instead: a copy is handed no network
+        // handler, only a stand-in prototype served from prototype-standin/ in its own data folder.
     };
 
     /// <summary>What a request would do that a QA copy refuses, or null when the copy may serve it.</summary>

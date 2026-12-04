@@ -128,7 +128,23 @@ shell, no editor, no Read), no ticket tools and no ticket text, only a browser w
 to those plus `requestOrigins` (what the pages call and the agent never opens: fonts, and the
 backend a demo login signs in through). It starts at `home` and is told the owner's `guide` - which demo login
 shows what. A worker still opens nothing off the machine and asks; the prompt's rule is unchanged,
-and so is the worker guard. Changing the capture guard? Run its tests:
+and so is the worker guard.
+
+The same host list is the whole permission for the second thing the board reads there: the
+prototype's own front-end code (`read_prototype_source`, `PrototypeSourceService`), for the screen a
+run cannot reach because it appears only after a step that writes. No agent fetches it. The board
+does, from `home`: plain GETs, no cookies, no credentials, a redirect followed only to a listed
+host, the scripts the page names and the chunks they import on the listed `hosts` only (not
+`requestOrigins`, which are what the pages call), capped in files, bytes and time, and kept under
+`prototype-source/<key>/` until the page names other entry scripts. A worker is handed search
+results - each hit's code as text - never a path or the bundle. Code is structure and copy, not
+looks: it is the fallback after screenshots, never in place of them. A public bundle carries the
+prototype's public client keys (an analytics id, a backend's anon key), so a worker will see them;
+it cannot use them, because nothing it runs reaches the prototype's backend - the worker guard
+keeps it local, and the prompt's rule is unchanged. A QA copy reads no real prototype: its
+transport is a stand-in served from `prototype-standin/<host>/` in its own data folder.
+
+Changing the capture guard? Run its tests:
 
 ```bash
 pwsh -NoProfile -ExecutionPolicy Bypass -File data/capture-guard.tests.ps1
