@@ -724,7 +724,8 @@ public class SliceBranchTests : IDisposable
 
         var r = await _svc.MergeSliceIntoCatchUpAsync("alpha", "cu-13");
         Assert.True(r.Ok, r.Error);
-        Assert.Equal(wt, r.RanIn);
+        // As git names it: on a Mac the temp folder is reached through a link (/var -> /private/var).
+        Assert.Equal(Path.GetFullPath(Run(wt!, "rev-parse", "--show-toplevel").Output.Trim()), Path.GetFullPath(r.RanIn!));
         Assert.True(File.Exists(Path.Combine(wt!, "other.txt")));
         Assert.Equal(2, Lines("rev-list", "--parents", "-n", "1", "cu-13").Single().Split(' ').Length - 1);
     }
