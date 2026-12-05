@@ -3384,6 +3384,7 @@ $prompt = $promptTemplate.
 
 $mutations = 0
 $summaryLines = @()
+$rawLines = @()
 $runLogLines = @()
 $resultReceived = $false
 
@@ -3639,7 +3640,12 @@ try {
                 }
             }
         }
-        catch { Write-Log "  | $line" }
+        catch {
+            Write-Log "  | $line"
+            # What the CLI said outside its stream (stderr): kept for the checks after the run, which
+            # need it when the CLI dies before it can send a result - a login that cannot sign in.
+            if ($rawLines.Count -lt 40) { $rawLines += $line }
+        }
     }
     if (-not $mcpRelaunch) { break }
     if ($mcpAttempt -ge 2) {
@@ -3690,6 +3696,63 @@ if ($limitReset) {
     catch { Write-Log "  Could not record the usage limit: $($_.Exception.Message)" }
     Send-AttemptRefund -TicketId $ticketId -Reason "the $limitProvider account's usage limit refused it ($limitText). Its phases resume after $($limitReset.ToString('yyyy-MM-dd HH:mm'))."
     Send-DashboardEvent -Type "error" -TicketId $ticketId -Project $projectKey -Error "Usage limit ($limitProvider) - paused until $($limitReset.ToString('HH:mm'))"
+}
+
+# Refused because this machine's Claude login cannot sign in - not a run that failed either. Read as
+# one, it cost every ticket a worker host was given three runs of thirty seconds each and then a
+# block, for a whole morning, while the host went on telling the board it could spend that account.
+# So: mark the login dead on this machine (Set-ClaudeLoginDead), which the next check-in reports by
+# leaving it out, give the attempt back, and put signing it in again on the owner's to-do list. A
+# run the board chose the account for needs nothing more - the board chooses another, or says why
+# the run waits. Otherwise this machine would only pick the same login again, so Claude is paused
+# here as for a usage limit, until the mark lapses. Same guard as the limit: an errored or
+# near-silent run only.
+$authFailed = $false
+if (-not $limitReset -and $AgentProvider.Key -eq 'claude' -and ($resultIsError -or $summaryLines.Count -le 3)) {
+    $authFailed = Test-ClaudeAuthFailure -Text ((@($summaryLines) + @($rawLines)) -join "`n")
+}
+if ($authFailed) {
+    $authText = (@($summaryLines) + @($rawLines) | Where-Object { Test-ClaudeAuthFailure -Text $_ } | Select-Object -First 1)
+    if ("$authText".Length -gt 300) { $authText = "$authText".Substring(0, 300) }
+    $loginDir = "$env:CLAUDE_CONFIG_DIR"
+    $boardChose = [bool]($claudeChoice -and $claudeChoice.gated)
+    $machine = if ($runHost) { $runHost } else { [Environment]::MachineName }
+    $accountName = if ($boardChose -and "$($claudeChoice.account)") { "$($claudeChoice.account)" }
+                   elseif ("$(Get-Global 'claudeAccount')".Trim()) { "$(Get-Global 'claudeAccount')".Trim() }
+                   else { 'Default' }
+    $who = Read-ClaudeIdentity -Path (Get-ClaudeProfilePath -ConfigDir $loginDir)
+    $signedInAs = if ($who -and $who.email) { " ($($who.email))" } else { '' }
+    $deadUntil = (Get-Date).AddMinutes(60)
+    Write-Log "  CLAUDE LOGIN DEAD: '$authText' - the $accountName login on $machine is marked signed out until it is signed in again (or $($deadUntil.ToString('HH:mm'))); this run does not count toward the attempt cap."
+    try { Set-ClaudeLoginDead -ConfigDir $loginDir -Until $deadUntil -Text $authText -TicketId ([int]$ticketId) }
+    catch { Write-Log "  Could not mark the login: $($_.Exception.Message)" }
+    if (-not $boardChose) {
+        try { Set-UsageLimitPause -Provider 'claude' -ResetsAt $deadUntil -Text "The Claude login could not sign in: $authText" -TicketId ([int]$ticketId) }
+        catch { Write-Log "  Could not pause Claude: $($_.Exception.Message)" }
+    }
+    Send-AttemptRefund -TicketId $ticketId -Reason "the $accountName Claude login on $machine could not sign in ($authText). It is marked signed out there until it is signed in again."
+    Send-DashboardEvent -Type "error" -TicketId $ticketId -Project $projectKey -Error "Claude login $accountName on $machine cannot sign in"
+    Send-TicketComment -TicketId $ticketId -Body "This run never started: the $accountName Claude login on $machine could not sign in (``$authText``). Nothing about the ticket is wrong, and the attempt was given back. The login is marked signed out on $machine, so it is not used there again until it is signed in; signing it in is on the owner's to-do list."
+    if ($DashboardUrl) {
+        $suffix = (Split-Path -Leaf (Get-ClaudeDeadLoginFile -ConfigDir $loginDir)) -replace '^claude-login-dead-|\.json$', ''
+        $todo = @{
+            ticketId = [int]$ticketId; kind = 'account'; by = 'worker'
+            key = "claude-login:$($machine.ToLowerInvariant()):$suffix"
+            title = "Sign Claude back in on $machine (the $accountName account)"
+            body = "Runs on $machine fail before they start: its $accountName Claude login$signedInAs cannot sign in (``$authText``). " +
+                   "Until it is signed in again the board does not use that login on $machine, so its work waits or goes elsewhere. " +
+                   "On $machine, sign the CLI in to that login: ``claude /login``" +
+                   $(if ($loginDir) { " with CLAUDE_CONFIG_DIR set to ``$loginDir``" } else { ' (the CLI''s own login)' }) +
+                   ", or use Sign in beside the account in Whetstone's Settings when $machine is the board host. " +
+                   "Done when ``claude -p `"say ok`"`` answers under that login; the next run there picks it up by itself."
+        } | ConvertTo-Json -Compress
+        try {
+            $reply = Invoke-RestMethod -Uri "$DashboardUrl/api/owner-todos" -Method Post -ContentType $JsonContentType `
+                -Body (ConvertTo-JsonBody $todo) -TimeoutSec 5
+            Write-Log "  Owner to-do: $($reply.answer) $($reply.why)"
+        }
+        catch { Write-Log "  Could not put the sign-in on the owner's to-do list: $($_.Exception.Message)" }
+    }
 }
 
 if ($mcpHardFail) {

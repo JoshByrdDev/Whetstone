@@ -230,13 +230,106 @@ function Get-ClaudeKeychainService {
     return "Claude Code-credentials-$($hex.Substring(0, 8))"
 }
 
-# Whether the CLI has signed a login in: its credential file, or on macOS its keychain item. Asks
-# whether the item exists without reading the secret. $script:ClaudeKeychainProbe replaces the
-# keychain question in tests, which must not depend on who is signed in on the machine running them.
+# Whether a login's credential JSON can still sign in: a usable access token (present, and not past
+# its expiresAt) or a usable refresh token (present, and not past its refreshTokenExpiresAt). Both
+# times are milliseconds since the epoch, and one that is missing is taken as not expiring. Text that
+# does not parse is taken as alive - a file caught mid-write by the CLI is not a logout.
+#
+# A login whose file was still there but could no longer sign in kept being reported to the board as
+# one this machine could spend; every run the board gave it died at "Failed to authenticate" and the
+# ticket was blocked after three of them. Written twice and the two must agree: here, and
+# ClaudeCredentialStore.CanSignIn in C#.
+function Test-ClaudeCredentialsAlive {
+    param([string]$Text, [datetimeoffset]$Now = [datetimeoffset]::UtcNow)
+    $o = $null
+    try { $o = ($Text | ConvertFrom-Json -ErrorAction Stop).claudeAiOauth } catch { return $true }
+    if (-not $o) { return $false }
+    $nowMs = $Now.ToUnixTimeMilliseconds()
+    $live = {
+        param($token, $expires)
+        if (-not "$token".Trim()) { return $false }
+        $ms = 0L
+        if ($null -eq $expires -or -not [long]::TryParse("$expires", [ref]$ms) -or $ms -le 0) { return $true }
+        return $ms -gt $nowMs
+    }
+    return ((& $live $o.accessToken $o.expiresAt) -or (& $live $o.refreshToken $o.refreshTokenExpiresAt))
+}
+
+# --- A Claude login that failed to authenticate ---
+#
+# A login can be dead while its credentials still look fine - revoked, or signed in elsewhere since.
+# The CLI says so only when a run starts ("Failed to authenticate"), so a worker that sees it marks the
+# login here, on this machine, and Test-ClaudeLogin answers no for it until the mark lapses: when its
+# credential file changes (signed in again), or after an hour, when one more run finds out whether it
+# still fails. Per machine, never per account: the same account can be signed in fine elsewhere.
+#
+# Read where logins are reported - a worker host's check-in, so the board stops choosing that login
+# for it. The board host's own fleet is held by the pause the worker writes beside the mark instead.
+function Get-ClaudeDeadLoginFile {
+    param([string]$ConfigDir)
+    $service = Get-ClaudeKeychainService -ConfigDir $ConfigDir
+    $suffix = if ($service -match '-([0-9a-f]{8})$') { $Matches[1] } else { 'default' }
+    return (Join-Path $RunDir "claude-login-dead-$suffix.json")
+}
+
+# Whether a run's output is the CLI refusing to start because its login cannot sign in. Only asked
+# of an errored or near-silent run, as the usage-limit text is, so a ticket about logins that quotes
+# the words is never taken for one.
+function Test-ClaudeAuthFailure {
+    param([string]$Text)
+    if (-not $Text) { return $false }
+    return [bool]($Text -match '(?i)failed to authenticate|authentication_error|invalid api key|please run /login|oauth token (?:has )?(?:expired|been revoked|revoked)')
+}
+
+# The credential file's write time, as the mark records it; '' where there is none (a Mac keychain).
+function Get-ClaudeCredentialsStamp {
+    param([string]$ConfigDir)
+    $path = Get-ClaudeCredentialsPath -ConfigDir $ConfigDir
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    return "$((Get-Item -LiteralPath $path -Force).LastWriteTimeUtc.Ticks)"
+}
+
+function Set-ClaudeLoginDead {
+    param([string]$ConfigDir, [datetime]$Until, [string]$Text, [int]$TicketId = 0)
+    $mark = @{
+        configDir = "$ConfigDir"; credentialsStamp = (Get-ClaudeCredentialsStamp -ConfigDir $ConfigDir)
+        until = $Until.ToString('o'); text = "$Text"; ticketId = $TicketId; at = (Get-Date).ToString('o')
+    }
+    $mark | ConvertTo-Json -Compress | Set-Content -Path (Get-ClaudeDeadLoginFile -ConfigDir $ConfigDir) -Encoding UTF8
+}
+
+# Whether this machine has marked the login dead and the mark still holds. A lapsed mark is removed.
+function Test-ClaudeLoginMarkedDead {
+    param([string]$ConfigDir)
+    $file = Get-ClaudeDeadLoginFile -ConfigDir $ConfigDir
+    if (-not (Test-Path -LiteralPath $file)) { return $false }
+    $mark = $null
+    try { $mark = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json } catch { return $false }
+    $until = $null
+    try { $until = [datetime]$mark.until } catch { }
+    if ($until -and $until -gt (Get-Date) -and "$($mark.credentialsStamp)" -eq (Get-ClaudeCredentialsStamp -ConfigDir $ConfigDir)) {
+        return $true
+    }
+    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    return $false
+}
+
+# Whether the CLI has a login there that can still sign in: its credential file, or on macOS its
+# keychain item, and not marked dead by a run on this machine (above). The file's tokens are read
+# (Test-ClaudeCredentialsAlive); the keychain item is only asked whether it exists, without reading
+# the secret, so on a Mac a login whose tokens ran out is caught by the mark alone.
+# $script:ClaudeKeychainProbe replaces the keychain question in tests, which must not depend on who
+# is signed in on the machine running them.
 function Test-ClaudeLogin {
     param([string]$ConfigDir)
-    if (Test-Path -LiteralPath (Get-ClaudeCredentialsPath -ConfigDir $ConfigDir)) { return $true }
-    # Off a Mac the file is the whole answer, and nothing below runs - so Windows is exactly as it was.
+    if (Test-ClaudeLoginMarkedDead -ConfigDir $ConfigDir) { return $false }
+    $path = Get-ClaudeCredentialsPath -ConfigDir $ConfigDir
+    if (Test-Path -LiteralPath $path) {
+        $text = $null
+        try { $text = Get-Content -LiteralPath $path -Raw -Encoding UTF8 } catch { return $true }
+        return (Test-ClaudeCredentialsAlive -Text $text)
+    }
+    # Off a Mac the file is the whole answer, and nothing below runs.
     if (-not $script:ClaudeKeychainProbe -and -not $IsMacOS) { return $false }
     $service = Get-ClaudeKeychainService -ConfigDir $ConfigDir
     if ($script:ClaudeKeychainProbe) { return [bool](& $script:ClaudeKeychainProbe $service) }

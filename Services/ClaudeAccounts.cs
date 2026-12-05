@@ -89,8 +89,8 @@ public static class ClaudeAccounts
     }
 
     /// <summary>
-    /// Whether the CLI has ever signed in there. Says nothing about whether the login still works.
-    /// On a Mac that is the keychain as well as the file (<see cref="ClaudeCredentialStore"/>).
+    /// Whether the CLI has signed in there with tokens that can still sign in - not merely whether it
+    /// ever did. On a Mac that is the keychain as well as the file (<see cref="ClaudeCredentialStore"/>).
     /// </summary>
     public static bool HasLogin(ClaudeAccount account) => ClaudeCredentialStore.Exists(account);
 

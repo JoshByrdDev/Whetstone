@@ -36,6 +36,37 @@ public class ClaudeCredentialStoreTests
         Assert.Equal("claude-code-user", ClaudeCredentialStore.KeychainAccount(null));
     }
 
+    private static readonly DateTimeOffset Now = DateTimeOffset.FromUnixTimeMilliseconds(1_800_000_000_000);
+    private const long Past = 1_799_000_000_000, Future = 1_801_000_000_000;
+
+    private static string Oauth(string inner) => "{\"claudeAiOauth\":{" + inner.Replace('\'', '"') + "}}";
+
+    // The same cases as data/runner.tests.ps1 puts to Test-ClaudeCredentialsAlive: the two must agree.
+    [Theory]
+    [InlineData("both tokens usable", true)]
+    [InlineData("access spent, refresh good", true)]
+    [InlineData("both tokens empty", false)]
+    [InlineData("access spent, refresh past its own expiry", false)]
+    [InlineData("access spent, no refresh token", false)]
+    [InlineData("a refresh token with no expiry", true)]
+    [InlineData("no Claude login in the file", false)]
+    [InlineData("caught mid-write", true)]
+    public void A_login_counts_only_while_one_of_its_tokens_can_still_sign_in(string which, bool alive)
+    {
+        var text = which switch
+        {
+            "both tokens usable" => Oauth($"'accessToken':'a','expiresAt':{Future},'refreshToken':'r','refreshTokenExpiresAt':{Future}"),
+            "access spent, refresh good" => Oauth($"'accessToken':'a','expiresAt':{Past},'refreshToken':'r','refreshTokenExpiresAt':{Future}"),
+            "both tokens empty" => Oauth("'accessToken':'','refreshToken':''"),
+            "access spent, refresh past its own expiry" => Oauth($"'accessToken':'a','expiresAt':{Past},'refreshToken':'r','refreshTokenExpiresAt':{Past}"),
+            "access spent, no refresh token" => Oauth($"'accessToken':'a','expiresAt':{Past}"),
+            "a refresh token with no expiry" => Oauth("'refreshToken':'r'"),
+            "no Claude login in the file" => "{\"mcpOAuth\":{}}",
+            _ => "{\"claudeAiOauth\":{\"acc",
+        };
+        Assert.Equal(alive, ClaudeCredentialStore.CanSignIn(text, Now));
+    }
+
     [Fact]
     public void Without_a_keychain_only_the_file_is_read_and_security_is_never_run()
     {

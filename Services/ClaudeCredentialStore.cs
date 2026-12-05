@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Whetstone.Services;
 
@@ -58,8 +60,36 @@ public static class ClaudeCredentialStore
     public static Found? Read(ClaudeAccount account) =>
         Read(ClaudeAccounts.DirOf(account), ServiceFor(account), OperatingSystem.IsMacOS(), RunSecurity);
 
-    /// <summary>Whether the CLI has signed in there. Says nothing about whether the login still works.</summary>
-    public static bool Exists(ClaudeAccount account) => Read(account) is not null;
+    /// <summary>
+    /// Whether the CLI has signed in there with a login that can still sign in (<see cref="CanSignIn"/>).
+    /// A login whose tokens have run out is no login: counted as one, it is chosen and every run on it
+    /// dies at "Failed to authenticate". It cannot see a login revoked behind still-valid-looking
+    /// tokens; a worker host marks that one itself, from the failure (<c>Set-ClaudeLoginDead</c>).
+    /// </summary>
+    public static bool Exists(ClaudeAccount account) => Read(account) is { } found && CanSignIn(found.Text, DateTimeOffset.UtcNow);
+
+    /// <summary>
+    /// Whether a login's JSON can still sign in: a usable access token (present, before its
+    /// <c>expiresAt</c>) or a usable refresh token (present, before its <c>refreshTokenExpiresAt</c>).
+    /// Both are milliseconds since the epoch, and one that is missing does not expire. Text that does
+    /// not parse counts as alive - a file caught mid-write is not a logout. Written twice and the two
+    /// must agree: here, and <c>Test-ClaudeCredentialsAlive</c> in <c>data/heartbeat-common.ps1</c>.
+    /// </summary>
+    public static bool CanSignIn(string text, DateTimeOffset now)
+    {
+        JsonNode? oauth;
+        try { oauth = JsonNode.Parse(text)?["claudeAiOauth"]; }
+        catch (JsonException) { return true; }
+        if (oauth is not JsonObject o) return false;
+        var nowMs = now.ToUnixTimeMilliseconds();
+        bool Live(string token, string expires)
+        {
+            var t = o[token] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+            if (string.IsNullOrWhiteSpace(t)) return false;
+            return !long.TryParse(o[expires]?.ToString(), out var ms) || ms <= 0 || ms > nowMs;
+        }
+        return Live("accessToken", "expiresAt") || Live("refreshToken", "refreshTokenExpiresAt");
+    }
 
     /// <summary>The seam: where to look, whether there is a keychain, and how to ask it.</summary>
     public static Found? Read(string dir, string service, bool keychain, SecurityRunner security)

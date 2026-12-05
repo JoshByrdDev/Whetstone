@@ -585,7 +585,12 @@ discoverable from the code:
   the two must agree: `ClaudeAccounts.ProfileOf` and `Get-ClaudeProfilePath` in `heartbeat-common.ps1`.
   So is where its token is: `.credentials.json` on Windows, and on a Mac the keychain item the CLI
   names after the config folder, falling back to that file - `ClaudeCredentialStore` and
-  `Get-ClaudeKeychainService` / `Test-ClaudeLogin`.
+  `Get-ClaudeKeychainService` / `Test-ClaudeLogin`. And so is whether a login still counts: one
+  whose tokens have both run out is no login (`ClaudeCredentialStore.CanSignIn` /
+  `Test-ClaudeCredentialsAlive`), and one a run found unable to sign in ("Failed to authenticate")
+  is marked dead on that machine for an hour or until it is signed in again (`Set-ClaudeLoginDead`),
+  its attempt given back and the sign-in put on the owner's to-do list - a host that kept reporting
+  a dead login once cost every ticket it was given three empty runs and a block.
 - **A ticket's files sit at the same path under each machine's data root** (`HostDataMirror`).
   Attachments go to the worker host when a run starts, and QA captures come back as they land. A
   route or tool that hands an agent a path under the data root has to keep to that, or a worker

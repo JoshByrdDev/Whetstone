@@ -381,10 +381,18 @@ exit 3
     # (it reads the config and starts a provider), so those functions are lifted out of it too.
     Write-Host "== Get-ClaudeLogins"
     $common = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'heartbeat-common.ps1'), [ref]$null, [ref]$null)
-    foreach ($lifted in 'Get-ClaudeProfilePath', 'Get-ClaudeCredentialsPath', 'Get-ClaudeKeychainService', 'Test-ClaudeLogin', 'Read-ClaudeIdentity', 'Get-ClaudeLogins') {
+    foreach ($lifted in 'Get-ClaudeProfilePath', 'Get-ClaudeCredentialsPath', 'Get-ClaudeKeychainService', 'Test-ClaudeLogin', 'Read-ClaudeIdentity', 'Get-ClaudeLogins',
+                        'Test-ClaudeCredentialsAlive', 'Test-ClaudeAuthFailure', 'Get-ClaudeDeadLoginFile', 'Get-ClaudeCredentialsStamp', 'Set-ClaudeLoginDead', 'Test-ClaudeLoginMarkedDead') {
         . ([scriptblock]::Create(($common.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $lifted }, $false) | Select-Object -First 1).Extent.Text))
     }
     $script:ClaudeIdentityCache = @{}
+    $RunDir = Join-Path $root 'run'
+    New-Item -ItemType Directory -Path $RunDir -Force | Out-Null
+    # A login as the CLI writes it: an access token for hours, a refresh token for weeks.
+    $soon = [datetimeoffset]::UtcNow.AddHours(8).ToUnixTimeMilliseconds()
+    $later = [datetimeoffset]::UtcNow.AddDays(30).ToUnixTimeMilliseconds()
+    $past = [datetimeoffset]::UtcNow.AddDays(-1).ToUnixTimeMilliseconds()
+    $liveLogin = "{ `"claudeAiOauth`": { `"accessToken`": `"a`", `"expiresAt`": $soon, `"refreshToken`": `"r`", `"refreshTokenExpiresAt`": $later } }"
     # No keychain here, whoever is signed in on the machine running this.
     $script:ClaudeKeychainProbe = { param($service) $false }
     $home1 = Join-Path $root 'home'
@@ -393,9 +401,9 @@ exit 3
     foreach ($d in (Join-Path $home1 '.claude'), $second, $third) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
     # The CLI's own login: profile beside ~/.claude, credentials inside it.
     Write-Json (Join-Path $home1 '.claude.json') '{ "oauthAccount": { "accountUuid": "uuid-a", "emailAddress": "a@example.com" } }'
-    Write-Json (Join-Path $home1 '.claude\.credentials.json') '{}'
+    Write-Json (Join-Path $home1 '.claude\.credentials.json') $liveLogin
     Write-Json (Join-Path $second '.claude.json') '{ "oauthAccount": { "accountUuid": "uuid-b" } }'
-    Write-Json (Join-Path $second '.credentials.json') '{}'
+    Write-Json (Join-Path $second '.credentials.json') $liveLogin
     # Signed in once and signed out: a profile, no credentials.
     Write-Json (Join-Path $third '.claude.json') '{ "oauthAccount": { "accountUuid": "uuid-c" } }'
     $script:Accounts = @(
@@ -420,6 +428,38 @@ exit 3
         $script:ClaudeKeychainProbe = { param($service) $service -eq $keychained }
         Check 'a login kept in the keychain counts' ((@(Get-ClaudeLogins) | ForEach-Object { $_.name }) -join ',') 'Default,Second,Third'
         $script:ClaudeKeychainProbe = { param($service) $false }
+
+        Write-Host "== A login that can no longer sign in"
+        $at = [datetimeoffset]::UtcNow
+        Check 'both tokens usable' (Test-ClaudeCredentialsAlive -Text $liveLogin -Now $at) $true
+        Check 'access token spent, refresh token good' (Test-ClaudeCredentialsAlive -Now $at -Text "{ `"claudeAiOauth`": { `"accessToken`": `"a`", `"expiresAt`": $past, `"refreshToken`": `"r`", `"refreshTokenExpiresAt`": $later } }") $true
+        Check 'both tokens empty' (Test-ClaudeCredentialsAlive -Now $at -Text '{ "claudeAiOauth": { "accessToken": "", "refreshToken": "" } }') $false
+        Check 'access spent, refresh past its own expiry' (Test-ClaudeCredentialsAlive -Now $at -Text "{ `"claudeAiOauth`": { `"accessToken`": `"a`", `"expiresAt`": $past, `"refreshToken`": `"r`", `"refreshTokenExpiresAt`": $past } }") $false
+        Check 'access spent, no refresh token' (Test-ClaudeCredentialsAlive -Now $at -Text "{ `"claudeAiOauth`": { `"accessToken`": `"a`", `"expiresAt`": $past } }") $false
+        Check 'a refresh token with no expiry does not expire' (Test-ClaudeCredentialsAlive -Now $at -Text '{ "claudeAiOauth": { "refreshToken": "r" } }') $true
+        Check 'no Claude login in the file at all' (Test-ClaudeCredentialsAlive -Now $at -Text '{ "mcpOAuth": {} }') $false
+        Check 'a file caught mid-write is not a logout' (Test-ClaudeCredentialsAlive -Now $at -Text '{ "claudeAiOauth": { "acc') $true
+
+        $secondCreds = Join-Path $second '.credentials.json'
+        Write-Json $secondCreds '{ "claudeAiOauth": { "accessToken": "", "refreshToken": "" } }'
+        Check 'a login with empty tokens is not reported' ((@(Get-ClaudeLogins) | ForEach-Object { $_.name }) -join ',') 'Default'
+        Write-Json $secondCreds $liveLogin
+
+        Write-Host "== A login a run found dead"
+        Check 'the CLI refusing to sign in' (Test-ClaudeAuthFailure -Text 'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error"}}') $true
+        Check '... or asking for /login' (Test-ClaudeAuthFailure -Text 'Invalid API key - Please run /login') $true
+        Check 'a usage limit is not a login' (Test-ClaudeAuthFailure -Text "You've hit your session limit - resets 8pm") $false
+        Set-ClaudeLoginDead -ConfigDir $second -Until (Get-Date).AddMinutes(60) -Text 'Failed to authenticate' -TicketId 7
+        Check 'a login marked dead here is not reported' ((@(Get-ClaudeLogins) | ForEach-Object { $_.name }) -join ',') 'Default'
+        Check '... the mark is the login''s, not the CLI''s own' (Test-Path (Get-ClaudeDeadLoginFile -ConfigDir '')) $false
+        (Get-Item -LiteralPath $secondCreds -Force).LastWriteTimeUtc = (Get-Date).ToUniversalTime().AddMinutes(1)
+        Check 'signed in again (its file rewritten): reported again' ((@(Get-ClaudeLogins) | ForEach-Object { $_.name }) -join ',') 'Default,Second'
+        Check '... and the lapsed mark is gone' (Test-Path (Get-ClaudeDeadLoginFile -ConfigDir $second)) $false
+        Set-ClaudeLoginDead -ConfigDir $second -Until (Get-Date).AddMinutes(-1) -Text 'Failed to authenticate'
+        Check 'a mark past its hour lapses by itself' ((@(Get-ClaudeLogins) | ForEach-Object { $_.name }) -join ',') 'Default,Second'
+        Set-ClaudeLoginDead -ConfigDir '' -Until (Get-Date).AddMinutes(60) -Text 'Failed to authenticate'
+        Check 'the CLI''s own login can be marked too' ((@(Get-ClaudeLogins) | ForEach-Object { $_.name }) -join ',') 'Second'
+        Remove-Item (Get-ClaudeDeadLoginFile -ConfigDir '') -Force
 
         Write-Host "== Find-LoginAccountId"
         Check 'a pause from a login folder names its account' (Find-LoginAccountId -Logins $logins -ConfigDir "$second\") 'uuid-b'
