@@ -36,6 +36,20 @@ $plain = @('-ProjectsDir', $mixed, '-Project', 'plain')
 
 $cases = @(
     # --- must ALLOW: what the phases actually do every run ---
+    # Stopping what this run started, and nothing another worker or a merge check started.
+    @{ Expect='allow'; Tool='Bash'; Cmd='pkill -f "next dev -p 53547"' },
+    @{ Expect='allow'; Tool='Bash'; Cmd='lsof -ti tcp:53547 -sTCP:LISTEN | xargs kill -9' },
+    @{ Expect='allow'; Tool='Bash'; Cmd='kill 49773' },
+    @{ Expect='allow'; Tool='Bash'; Cmd='pkill -f "$PWD/node_modules/.bin/vitest"' },
+    @{ Expect='allow'; Tool='Bash'; Cmd='pkill -f "/work/.worktrees/alpha/ticket-12/packages/core.*vitest"'; Cwd='/work/.worktrees/alpha/ticket-12/packages/core' },
+    @{ Expect='allow'; Tool='Bash'; Cmd='pkill -f "ticket-12.*vitest"'; Cwd='/work/.worktrees/alpha/ticket-12' },
+    @{ Expect='allow'; Tool='Bash'; Cmd='kill $(pgrep -f "next dev -p 53547")' },
+    @{ Expect='deny';  Tool='Bash'; Cmd='cd /work/.worktrees/alpha/ticket-12/packages/core && pkill -f "vitest.db.config" ; npx vitest run'; Cwd='/work/.worktrees/alpha/ticket-12' },
+    @{ Expect='deny';  Tool='Bash'; Cmd='pkill -f vitest' },
+    @{ Expect='deny';  Tool='Bash'; Cmd='pkill -f "ticket-13.*vitest"'; Cwd='/work/.worktrees/alpha/ticket-12' },
+    @{ Expect='deny';  Tool='Bash'; Cmd='killall node' },
+    @{ Expect='deny';  Tool='Bash'; Cmd='kill $(pgrep -f vitest)' },
+    @{ Expect='deny';  Tool='Bash'; Cmd='pgrep -f "pnpm test:db" | xargs kill' },
     @{ Expect='allow'; Tool='Bash'; Cmd='cd docker && docker compose up -d --build' },
     @{ Expect='allow'; Tool='Bash'; Cmd='cd docker && docker compose down app-web app-core ingress app-web-migrations' },
     @{ Expect='allow'; Tool='Bash'; Cmd='sqlcmd -S localhost,1433 -U sa -P PassW0rd -C -Q "select top 5 * from Plans"' },
@@ -321,6 +335,7 @@ function Invoke-Hook {
     if ($Case.Cmd) { $call.tool_input['command'] = $Case.Cmd }
     if ($Case.Url) { $call.tool_input['url']     = $Case.Url }
     if ($Case.Path) { $call.tool_input['file_path'] = $Case.Path }
+    if ($Case.Cwd) { $call['cwd'] = $Case.Cwd }
     $json = ConvertTo-Json $call -Depth 6 -Compress
     $hookArgs = if ($Case.Args) { $Case.Args } else { $DefaultArgs }
     # The board's address, as worker.ps1 sets it for a run on a worker host - and only then.

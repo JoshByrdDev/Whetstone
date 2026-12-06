@@ -91,6 +91,7 @@ $tool    = ''
 $command = $null
 $url     = $null
 $path    = $null
+$cwd     = ''
 try {
     # System.Text.Json rather than ConvertFrom-Json, for the same reason Write-Decision builds its
     # own: no module to load. PowerShell 7 only, which is all the fleet runs on.
@@ -98,6 +99,7 @@ try {
     $ti = @{}
     foreach ($jp in $doc.EnumerateObject()) {
         if ($jp.Name -eq 'tool_name') { $tool = $jp.Value.ToString() }
+        elseif ($jp.Name -eq 'cwd') { $cwd = $jp.Value.ToString() }
         elseif ($jp.Name -eq 'tool_input' -and $jp.Value.ValueKind -eq 'Object') {
             foreach ($jq in $jp.Value.EnumerateObject()) { $ti[$jq.Name] = $jq.Value.ToString() }
         }
@@ -211,6 +213,46 @@ if ($tool -match 'navigate') {
 if (-not $command) {
     Invoke-ProjectGuards
     Write-Decision -Decision 'allow'
+}
+
+# ---- Stopping processes by name ---------------------------------------------
+
+# Every run on this machine shares one process table. pkill, killall and pgrep-into-kill match a
+# name or a pattern across all of it: 'pkill -f vitest' stops every worktree's test run - another
+# worker's, and the steward's merge checks, which then end in SIGTERM with no test failing and
+# hold a reviewed ticket for nothing. Not a local-only matter, so not Deny's wording. The way
+# through is a pattern only this run's own processes can match: a port it serves on, or its own
+# worktree's path. Anything else is stopped by the pid it was started as.
+function Deny-SharedMachine {
+    param([string]$What)
+    Write-Decision -Decision 'deny' -Reason @"
+BLOCKED BY THE WORKER GUARD: $What
+
+Other workers and the steward's merge checks run on this machine at the same time as you, in
+other worktrees, and a process name or pattern matches theirs as well as yours. Stop only what
+you started: by the pid you started it as (kill <pid>, or your tool's own stop for a background
+command), or by a pattern only your processes can match - the port your server listens on, or
+this worktree's own path.
+"@
+}
+function Test-OwnPattern {
+    param([string]$Pattern)
+    if ($Pattern -match '(?:-p|--port)[\s=]*\d{2,5}\b|:\d{2,5}\b|\$PWD\b|\$\{PWD\}|\$\(pwd\)') { return $true }
+    if ($cwd -and $Pattern.Contains($cwd)) { return $true }
+    foreach ($m in [regex]::Matches($Pattern, 'ticket-\d+')) { if ($cwd -match ([regex]::Escape($m.Value) + '(?:[\\/]|$)')) { return $true } }
+    return $false
+}
+foreach ($m in [regex]::Matches($c, '\b(pkill|killall)\b([^\r\n;&|]*)')) {
+    if (-not (Test-OwnPattern $m.Groups[2].Value)) {
+        Deny-SharedMachine "'$($m.Value.Trim())' - it stops every process on this machine that matches, not only yours"
+    }
+}
+if ($c -match '\bkill\b') {
+    foreach ($m in [regex]::Matches($c, '\bpgrep\b([^\r\n;&|)]*)')) {
+        if (-not (Test-OwnPattern $m.Groups[1].Value)) {
+            Deny-SharedMachine "killing what '$($m.Value.Trim())' finds - it finds every process on this machine that matches, not only yours"
+        }
+    }
 }
 
 # ---- Hosts that are somebody's cloud by their very name --------------------
