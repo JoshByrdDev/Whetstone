@@ -1043,6 +1043,38 @@ public partial class StewardServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_failure_printed_in_colour_under_a_task_runner_is_read_as_the_runner_wrote_it()
+    {
+        // What a vitest timeout looks like by the time a merge check has it: turbo's task prefix,
+        // then the colour turbo forces even into a pipe. Read raw it named no test and was never
+        // only slow, so a busy machine's flake went to the owner as if it were the ticket's.
+        const string E = "\u001B";
+        var output = new[]
+        {
+            "$ turbo run test",
+            $"@alpha/core:test: {E}[31m{E}[1m FAIL {E}[22m{E}[39m |db| src/alpha-money.db.test.ts > every share > 99 cents",
+            $"@alpha/core:test: {E}[31mError: Test timed out in 20000ms.{E}[39m",
+            $"@alpha/core:test: {E}[31m FAIL {E}[39m |db| src/alpha-money.db.test.ts > every share > 99999 cents",
+            $"@alpha/core:test: {E}[31mError: Test timed out in 20000ms.{E}[39m",
+            $"@alpha/core:test: {E}[2m      Tests {E}[22m {E}[1m{E}[31m2 failed{E}[39m{E}[22m | 900 passed (902)",
+        };
+
+        var picked = CheckFailures.Pick(output);
+        Assert.DoesNotContain(picked, l => l.Contains(E));
+        Assert.Contains(picked, l => l.StartsWith("@alpha/core:test:"));   // which package, for a person
+        Assert.Equal(new[] { "src/alpha-money.db.test.ts" }, CheckFailures.Tests(picked));
+        Assert.True(CheckFailures.OnlySlow(picked, Slow));
+
+        // An assertion beside them, coloured the same way, is still a real failure.
+        var withAssertion = output.Append($"@alpha/core:test: {E}[31mAssertionError{E}[39m: expected 1 to be 2").ToList();
+        Assert.False(CheckFailures.OnlySlow(CheckFailures.Pick(withAssertion), Slow));
+
+        // A compiler's file:line:col is not a task prefix.
+        Assert.Equal("src/x.ts:12:5: error TS2304: Cannot find name 'y'.", CheckFailures.Bare("src/x.ts:12:5: error TS2304: Cannot find name 'y'."));
+        Assert.Equal(" FAIL  src/a.test.ts", CheckFailures.Bare("web:test:  FAIL  src/a.test.ts"));
+    }
+
+    [Fact]
     public void A_failing_test_is_named_by_its_file()
     {
         var tests = CheckFailures.Tests(new[]

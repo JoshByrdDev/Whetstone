@@ -42,6 +42,24 @@ public record CheckTree(string? Dir, Func<Task> Release, string? Error);
 /// <summary>Picks out of a check's whole output the lines that say what failed.</summary>
 public static class CheckFailures
 {
+    /// <summary>A terminal escape: colour and the like. Runners print them even into a pipe when a
+    /// wrapper forces colour (turbo does), and every pattern below reads from the start of a line.</summary>
+    private static readonly Regex Escape = new(@"\x1B\[[0-9;?]*[ -/]*[@-~]", RegexOptions.Compiled);
+
+    /// <summary>A task runner's prefix on every line of a task's output: turbo's <c>@scope/pkg:task: </c>.</summary>
+    private static readonly Regex TaskPrefix = new(@"^@?[\w.-]+(/[\w.-]+)?:[A-Za-z][\w:.-]*:\s", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The line as the test runner wrote it: no colour, and no task runner's prefix in front. A
+    /// vitest timeout run under turbo reaches here as <c>@scope/pkg:test: ESC[31m FAIL ...</c>, and
+    /// read raw it named no test and was never seen as only slow - so every busy-machine flake went
+    /// to the owner.
+    /// </summary>
+    public static string Bare(string line) => TaskPrefix.Replace(Plain(line), "", 1);
+
+    /// <summary>The line without colour, its task runner's prefix kept: it says which package failed.</summary>
+    public static string Plain(string line) => Escape.Replace(line, "");
+
     private static readonly System.Text.RegularExpressions.Regex Failing = new(
         @"(^\s*(FAIL|FAILED|not ok)\b)|(^\s*[\u25CF\u2715\u2717\u00D7\u274C]\s)|AssertionError|Assertion failed|" +
         @"\bExpected[: ]|\bReceived:|\berror (TS|CS)\d+|\b[1-9]\d* (failed|failing)\b|^\s*Error:|\bFailed [A-Za-z_.]+\b",
@@ -70,12 +88,13 @@ public static class CheckFailures
         if (failures is not { Count: > 0 } f || string.IsNullOrWhiteSpace(slowFault)) return false;
         var slow = new System.Text.RegularExpressions.Regex(slowFault, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         var heads = 0;
-        for (var i = 0; i < f.Count; i++)
+        var bare = f.Select(Bare).ToList();
+        for (var i = 0; i < bare.Count; i++)
         {
-            if (Real.IsMatch(f[i]) && !slow.IsMatch(f[i])) return false;
-            if (!Head.IsMatch(f[i])) continue;
+            if (Real.IsMatch(bare[i]) && !slow.IsMatch(bare[i])) return false;
+            if (!Head.IsMatch(bare[i])) continue;
             heads++;
-            var named = Enumerable.Range(i, 3).Where(j => j < f.Count).Any(j => slow.IsMatch(f[j]));
+            var named = Enumerable.Range(i, 3).Where(j => j < bare.Count).Any(j => slow.IsMatch(bare[j]));
             if (!named) return false;
         }
         return heads > 0;
@@ -90,7 +109,7 @@ public static class CheckFailures
     {
         if (failures is not { Count: > 0 }) return Array.Empty<string>();
         var tests = new List<string>();
-        foreach (var line in failures)
+        foreach (var line in failures.Select(Bare))
         {
             if (!Head.IsMatch(line)) continue;
             var file = TestFile.Match(line);
@@ -115,11 +134,11 @@ public static class CheckFailures
         var taken = new HashSet<int>();
         for (var i = 0; i < lines.Count && picked.Count < max; i++)
         {
-            if (!Failing.IsMatch(lines[i])) continue;
+            if (!Failing.IsMatch(Bare(lines[i]))) continue;
             foreach (var j in new[] { i, i + 1 })
             {
                 if (j >= lines.Count || !taken.Add(j) || picked.Count >= max) continue;
-                var l = lines[j].TrimEnd();
+                var l = Plain(lines[j]).TrimEnd();
                 picked.Add(l.Length > 300 ? l[..300] + " ..." : l);
             }
         }
@@ -671,7 +690,7 @@ public partial class TicketGitService
         var r = OperatingSystem.IsWindows()
             ? await RunAsync("cmd.exe", dir, timeout, env, ct, "/d", "/c", command)
             : await RunAsync("/bin/sh", dir, timeout, env, ct, "-c", command);
-        var lines = $"{r.Stdout}\n{r.Stderr}".Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.Trim().Length > 0).ToList();
+        var lines = $"{r.Stdout}\n{r.Stderr}".Split('\n').Select(l => CheckFailures.Plain(l).TrimEnd('\r')).Where(l => l.Trim().Length > 0).ToList();
         return new CheckRun(r.Ok, r.ExitCode == -1 && r.Stderr.Contains("did not finish"),
             string.Join("\n", lines.Skip(Math.Max(0, lines.Count - 40))),
             r.Ok ? null : CheckFailures.Pick(lines));
