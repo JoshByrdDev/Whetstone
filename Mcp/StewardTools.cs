@@ -176,7 +176,8 @@ public class StewardTools
         "'rebase' when the review holds and only the rebase failed - it goes to NeedsImplementation as a conflict, and the run that " +
         "rebases it judges whether QA and refinement must run again or it comes straight back to you; 'rerun' when the review holds " +
         "and a merge check failed only on something the ticket does not touch - nothing moves, the ticket stays at NeedsReview and a " +
-        "later run merges it again, once per branch tip.")]
+        "later run merges it again. At the same branch tip it is held again only for a different failing test, at most 3 times; the same " +
+        "test failing again there answers 'owner'.")]
     public static Task<StewardReply> SendBack(StewardService s,
         [Description("The project key.")] string project, [Description("The ticket id.")] int ticketId,
         [Description("NeedsImplementation, NeedsRefinement or NeedsSpeculation.")] string phase,

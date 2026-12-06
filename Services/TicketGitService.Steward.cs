@@ -82,6 +82,30 @@ public static class CheckFailures
     }
 
     /// <summary>
+    /// The failing tests <paramref name="failures"/> (as <see cref="Pick"/> chose them) name, one per
+    /// runner FAIL line or failure bullet: its test file where the line has one, else the line itself.
+    /// What tells one flake from the same test failing again.
+    /// </summary>
+    public static IReadOnlyList<string> Tests(IReadOnlyList<string>? failures)
+    {
+        if (failures is not { Count: > 0 }) return Array.Empty<string>();
+        var tests = new List<string>();
+        foreach (var line in failures)
+        {
+            if (!Head.IsMatch(line)) continue;
+            var file = TestFile.Match(line);
+            var name = file.Success ? file.Value.Replace('\\', '/') : Regex.Replace(Head.Replace(line, "", 1), @"\s+", " ").Trim();
+            if (name.Length > 200) name = name[..200];
+            if (name.Length > 0 && !tests.Contains(name, StringComparer.OrdinalIgnoreCase)) tests.Add(name);
+        }
+        return tests;
+    }
+
+    /// <summary>A test file's path on a failing test's line, without the line number after it.</summary>
+    private static readonly Regex TestFile = new(@"[\w@./\\-]+\.(test|spec|tests)\.[A-Za-z]+|[\w@./\\-]+Tests?\.cs",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    /// <summary>
     /// Each line that names a failure, with the line after it for context, in order, each cut to a
     /// readable length and the whole held to <paramref name="max"/> lines.
     /// </summary>

@@ -1002,10 +1002,58 @@ public partial class StewardServiceTests : IDisposable
             Assert.Single(await ctx.StewardEntries.Where(e => e.TicketId == id && e.Text.StartsWith(StewardService.RerunMark)).ToListAsync());
         }
 
-        // The same tip again is the owner's; a new tip is held again.
+        // The same tip again, with no merge failure on the record to say which test failed, is the owner's; a new tip is held again.
         Assert.Equal("owner", (await In(s => s.SendBackAsync("alpha", id, "NeedsImplementation", Flake, StewardService.SendBackKind.Rerun))).Answer);
         _git.Tip = "tip-after-rebase";
         Assert.Equal("held", (await In(s => s.SendBackAsync("alpha", id, "NeedsImplementation", Flake, StewardService.SendBackKind.Rerun))).Answer);
+    }
+
+    [Fact]
+    public async Task A_different_test_failing_at_the_same_tip_is_held_again_and_the_same_test_twice_is_the_owners()
+    {
+        Configure("full", """
+            "slices": "docs/units",
+            "mergeChecks": [ { "name": "tests", "run": "run-tests", "timeoutMinutes": 45 } ]
+            """);
+        const string Flake = "test:db failed only on a file this ticket does not touch: an audit-order flake under load.";
+        var id = await AtReview();
+        await Begin();
+        CheckRun Fails(string file) => new(false, false, "1 failed", new[] { $" FAIL  {file} > audit rows > come back in order", "AssertionError: expected [ 'b', 'a' ] to deeply equal [ 'a', 'b' ]" });
+        async Task<string> MergeThenHold(string file)
+        {
+            _git.Check = Fails(file);
+            Assert.Equal("check-failed", (await In(s => s.MergeAsync("alpha", id))).Answer);
+            return (await In(s => s.SendBackAsync("alpha", id, "NeedsImplementation", Flake, StewardService.SendBackKind.Rerun))).Answer;
+        }
+
+        Assert.Equal("held", await MergeThenHold("src/orders.db.test.ts"));
+        // A different test at the same tip is a new flake, not a repeat.
+        Assert.Equal("held", await MergeThenHold("src/notices/protections.db.test.ts:77"));
+        // The first test again at the same tip is a repeat: the owner's, and it says which.
+        var again = await MergeThenHold("src/orders.db.test.ts");
+        Assert.Equal("owner", again);
+        Assert.Equal(TicketPhase.NeedsReview, (await Reload(id)).Phase);
+
+        // A new tip starts again, and however different each failure, a tip held three times is the owner's.
+        _git.Tip = "tip-after-rebase";
+        Assert.Equal("held", await MergeThenHold("src/a.db.test.ts"));
+        Assert.Equal("held", await MergeThenHold("src/b.db.test.ts"));
+        Assert.Equal("held", await MergeThenHold("src/c.db.test.ts"));
+        Assert.Equal("owner", await MergeThenHold("src/d.db.test.ts"));
+    }
+
+    [Fact]
+    public void A_failing_test_is_named_by_its_file()
+    {
+        var tests = CheckFailures.Tests(new[]
+        {
+            " FAIL  |core| src/alpha-privacy.db.test.ts > privacy > the reason is nowhere a customer can read",
+            "AssertionError: expected [ 'a', 'b' ] to deeply equal [ 'b', 'a' ]",
+            " FAIL  |core| src/alpha-privacy.db.test.ts > privacy > another",
+            "  × src\\bravo-calls.db.test.ts:91:5",
+            "not ok 3 - the board starts",
+        });
+        Assert.Equal(new[] { "src/alpha-privacy.db.test.ts", "src/bravo-calls.db.test.ts", "3 - the board starts" }, tests);
     }
 
     [Fact]

@@ -996,6 +996,7 @@ public partial class StewardService
                 // machine, seen one test at a time. Counted with the whole check running out.
                 if (c.SlowFault.Length > 0 && CheckFailures.OnlySlow(run.Failures, c.SlowFault))
                     return await TimedOutAsync(projectKey, t, change, c, run, true, ct);
+                await RecordCheckFailedAsync(projectKey, t, change, c, run, ct);
                 return Refuse("check-failed",
                     run.TimedOut ? $"'{c.Name}' did not finish in {c.TimeoutMinutes} minutes on the merged result, and what it printed before then "
                                    + "names failures. Send it back to NeedsImplementation with this: 'failing' is every line in the whole output "
@@ -1444,8 +1445,8 @@ public partial class StewardService
         Rebase,
         /// <summary>
         /// The review holds and a merge check failed on something the ticket does not touch. Nothing
-        /// moves: the ticket stays at NeedsReview and a later run merges it again. A second time at
-        /// the same tip is the owner's, as a check that keeps running out of time is.
+        /// moves: the ticket stays at NeedsReview and a later run merges it again. The same test failing
+        /// again at the same tip is the owner's, and so is a tip held <see cref="RerunsPerTip"/> times.
         /// </summary>
         Rerun,
     }
@@ -1517,10 +1518,49 @@ public partial class StewardService
         return new StewardReply("sent-back", null, new { to = to.ToString() });
     }
 
+    /// <summary>How the board's record of a merge check that failed starts; what a hold reads to tell a repeat from a new flake.</summary>
+    internal const string CheckFailedMark = "Merge check failed";
+
+    /// <summary>Between the check's name and the tests it names, in a <see cref="CheckFailedMark"/> record.</summary>
+    private const string FailedTestsSeparator = "' on: ";
+
+    /// <summary>How many times one branch tip is held for a merge to run again before it is the owner's, however different each failure.</summary>
+    internal const int RerunsPerTip = 3;
+
+    /// <summary>
+    /// A merge check failed with failures named. On the record, by the tests it named, so a hold for a
+    /// re-run can tell the same test failing again (a repeat, the owner's) from a different one (a flake).
+    /// </summary>
+    private async Task RecordCheckFailedAsync(string projectKey, Ticket t, BranchChange change, StewardCheck c, CheckRun run, CancellationToken ct)
+    {
+        var tip = change.Tip ?? change.ChangeId ?? "unknown";
+        tip = tip[..Math.Min(12, tip.Length)];
+        var tests = CheckFailures.Tests(run.Failures);
+        _db.StewardEntries.Add(new StewardEntry
+        {
+            ProjectKey = projectKey, Kind = StewardEntryKind.Call, TicketId = t.Id,
+            Text = $"{CheckFailedMark} at {tip}: '{c.Name}{FailedTestsSeparator}"
+                + (tests.Count == 0 ? "(no failing test named)" : string.Join(" | ", tests)),
+        });
+        await _db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>The failing tests a <see cref="CheckFailedMark"/> record names; empty when it named none.</summary>
+    private static IReadOnlyList<string> FailedTestsOf(string text)
+    {
+        var at = text.IndexOf(FailedTestsSeparator, StringComparison.Ordinal);
+        if (at < 0) return Array.Empty<string>();
+        var rest = text[(at + FailedTestsSeparator.Length)..];
+        return rest.StartsWith('(') ? Array.Empty<string>()
+            : rest.Split(" | ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
     /// <summary>
     /// A merge check failed on something the ticket does not touch: hold it at review for a later run
-    /// to merge again, rather than sending reviewed work round the loop to change nothing. Once per
-    /// branch tip - the second is the owner's.
+    /// to merge again, rather than sending reviewed work round the loop to change nothing. A later failure
+    /// at the same branch tip is held again only when the board can see it is a different test: one
+    /// test failing twice at a tip is a repeat, and a repeat is the owner's. So is a failure that named
+    /// no test, and a tip held <see cref="RerunsPerTip"/> times already.
     /// </summary>
     private async Task<StewardReply> HoldForRerunAsync(string projectKey, ProjectConfig cfg, Ticket t, string note, CancellationToken ct)
     {
@@ -1528,12 +1568,31 @@ public partial class StewardService
         var tip = change?.Tip ?? change?.ChangeId ?? "unknown";
         tip = tip[..Math.Min(12, tip.Length)];
         var mark = $"{RerunMark} at {tip}:";
-        var last = await _db.StewardEntries.AsNoTracking()
-            .Where(e => e.ProjectKey == projectKey && e.Kind == StewardEntryKind.Call && e.TicketId == t.Id && e.Text.StartsWith(RerunMark))
-            .OrderByDescending(e => e.Id).Select(e => e.Text).FirstOrDefaultAsync(ct);
-        if (last is not null && last.StartsWith(mark))
-            return Refuse("owner", $"Ticket {t.Id} was already held once at this tip for a merge check to run again, and it failed again. "
-                + "A failure that repeats is not a flake you can wave through: ask the owner whether it is the machine, the test, or the ticket.");
+        var failedMark = $"{CheckFailedMark} at {tip}:";
+        var here = await _db.StewardEntries.AsNoTracking()
+            .Where(e => e.ProjectKey == projectKey && e.Kind == StewardEntryKind.Call && e.TicketId == t.Id
+                        && (e.Text.StartsWith(mark) || e.Text.StartsWith(failedMark)))
+            .OrderBy(e => e.Id).Select(e => e.Text).ToListAsync(ct);
+        var holds = here.Count(e => e.StartsWith(mark));
+        if (holds > 0)
+        {
+            var failures = here.Where(e => e.StartsWith(failedMark)).Select(FailedTestsOf).ToList();
+            if (holds >= RerunsPerTip)
+                return Refuse("owner", $"Ticket {t.Id} has been held {holds} times at this tip for a merge check to run again, and it failed "
+                    + "each time. However different each failure, that many is not a flake to wave through again: ask the owner whether it is "
+                    + "the machine, the tests, or the ticket.");
+            // One failure per hold plus this one, each naming its tests: anything less, the board cannot tell a repeat from a flake.
+            if (failures.Count <= holds || failures.Any(f => f.Count == 0))
+                return Refuse("owner", $"Ticket {t.Id} was already held at this tip for a merge check to run again, and it failed again, "
+                    + "and the board cannot see which tests failed each time to tell a new flake from a repeat: ask the owner whether it is "
+                    + "the machine, the test, or the ticket.");
+            var repeated = failures.SelectMany(f => f.Distinct()).GroupBy(x => x, StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > 1).Select(g => g.Key).ToList();
+            if (repeated.Count > 0)
+                return Refuse("owner", $"Ticket {t.Id} was already held at this tip for a merge check to run again, and the same test failed "
+                    + $"again: {string.Join(", ", repeated)}. A failure that repeats is not a flake you can wave through: ask the owner "
+                    + "whether it is the machine, the test, or the ticket.", new { repeated });
+        }
         if (cfg.StewardMode == StewardMode.Propose)
             return Proposed($"hold ticket {t.Id} at NeedsReview to merge again later: {Head(note, 200)}");
 
@@ -1546,7 +1605,8 @@ public partial class StewardService
         await _db.SaveChangesAsync(ct);
         _heartbeat?.Wake();
         return new StewardReply("held", $"Ticket {t.Id} stays at NeedsReview, and a later run merges it again. Nothing goes back to a worker: "
-            + "the work is reviewed, and a check that fails on what it does not touch says nothing about it. If the same check fails again at this tip, it is the owner's.",
+            + "the work is reviewed, and a check that fails on what it does not touch says nothing about it. If the same test fails again at this tip, "
+            + $"or it has been held {RerunsPerTip} times here, it is the owner's.",
             new { tip });
     }
 
