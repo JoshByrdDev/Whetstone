@@ -15,7 +15,7 @@ import { OptionRow, ago, label, remember, remembered } from './stewardParts';
 import { isStewardEvent } from '../types/events';
 import type { DashboardState, HeartbeatEvent } from '../types/events';
 import {
-  answerStewardQuestion, getSteward, getStewardEntries, getStewardPlan, getStewardRegister,
+  answerStewardQuestion, reopenStewardQuestion, getSteward, getStewardEntries, getStewardPlan, getStewardRegister,
   getStewardStatus, keepStewardRuling, markStewardEntry, readAllStewardCalls, reverseStewardRuling, runStewardNow, setStewardMode, unseenRuling,
 } from '../api/steward';
 import type {
@@ -213,6 +213,8 @@ export function StewardPanel({ events, state }: { events: HeartbeatEvent[]; stat
             <div key="record" className="orbit-swap">
               <StewardRecord
                 entries={entries} answered={page.answered} unit={notesUnit} onUnit={setNotesUnit}
+                withdrawn={page.withdrawn ?? []}
+                onReopen={async key => { await reopenStewardQuestion(page.project, key); await load(); }}
                 onMark={async (id, mark) => { await markStewardEntry(page.project, id, mark); await load(); }}
                 onReadAllCalls={async () => { await readAllStewardCalls(page.project); await load(); }}
                 onKeep={async id => { await keepStewardRuling(page.project, id); await load(); }}

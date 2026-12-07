@@ -460,7 +460,7 @@ public partial class StewardService
     {
         var today = Today();
         var old = await _db.StewardQuestions
-            .Where(q => q.ProjectKey == cfg.Name && q.Answer == null).OrderBy(q => q.AskedAt).ToListAsync(ct);
+            .Where(q => q.ProjectKey == cfg.Name && q.Answer == null && q.WithdrawnAt == null).OrderBy(q => q.AskedAt).ToListAsync(ct);
         old = old.Where(q => q.AskedAt.ToLocalTime().ToString("yyyy-MM-dd") != today).ToList();
         if (old.Count == 0 || old.Any(q => q.RemindedOn == today) || _notify is null) return null;
 
@@ -537,7 +537,7 @@ public partial class StewardService
                 notes = g.Select(n => new { n.Id, n.Text, n.At }),
             }).ToList();
         var waiting = await _db.StewardQuestions.AsNoTracking()
-            .Where(q => q.ProjectKey == projectKey && q.Answer == null).OrderBy(q => q.AskedAt).ToListAsync(ct);
+            .Where(q => q.ProjectKey == projectKey && q.Answer == null && q.WithdrawnAt == null).OrderBy(q => q.AskedAt).ToListAsync(ct);
         // A ruling that read only decisions retired with their slices is over with them.
         var retiredRulings = await RetiredRulingsAsync(projectKey, ct);
         var rulings = (await _db.StewardEntries.AsNoTracking()
@@ -2041,6 +2041,31 @@ public partial class StewardService
     }
 
     /// <summary>
+    /// Take back a question the steward asked, because nothing hangs on it any more: what held it up
+    /// was settled another way (a ticket fixed the cause, the work it was about was closed). It leaves
+    /// the owner's list and the daily nudge, and decides nothing - a withdrawal is not an answer, so
+    /// the register is untouched and no run is told anything was decided. The owner sees it with its
+    /// reason, and can ask for it back or answer it anyway. Only a question still waiting.
+    /// </summary>
+    public async Task<StewardReply> WithdrawQuestionAsync(string projectKey, string key, string because, CancellationToken ct = default)
+    {
+        var (cfg, off) = await WritableAsync(projectKey);
+        if (cfg is null) return off!;
+        key = key?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(because))
+            return Refuse("bad-request", "Say why nothing hangs on it any more (because), naming what settled it - the owner reads it beside the question.");
+        var q = await _db.StewardQuestions.FirstOrDefaultAsync(x => x.ProjectKey == projectKey && x.Key == key, ct);
+        if (q is null) return Refuse("not-waiting", $"No question named \"{key}\".");
+        if (q.Answer is not null) return Refuse("not-waiting", $"\"{key}\" was answered on {q.AnsweredAt:yyyy-MM-dd}: an answer is the owner's and stands.");
+        if (q.WithdrawnAt is not null) return Refuse("not-waiting", $"\"{key}\" was withdrawn on {q.WithdrawnAt:yyyy-MM-dd}.");
+        if (cfg.StewardMode == StewardMode.Propose) return Proposed($"withdraw the question {key}: {because.Trim()}");
+        q.WithdrawnAt = DateTime.UtcNow;
+        q.WithdrawnBecause = Regex.Replace(because.Trim(), @"\s*\n\s*", " ");
+        await _db.SaveChangesAsync(ct);
+        return new StewardReply("withdrawn", null);
+    }
+
+    /// <summary>
     /// Add a line to the record the owner reads back: a call made for them about one ticket, or
     /// something to read before the base branch is released. Written once and never read again by
     /// the steward - which is what keeps it out of every later run.
@@ -2374,6 +2399,10 @@ public partial class StewardService
             return Refuse("bad-request", $"\"{key}\" does not touch #{stray}, so its answer cannot replace it. Record a change to #{stray} on the register instead.");
         var cfg = Config(projectKey);
         var text = Regex.Replace(answer.Trim(), @"\s*\n\s*", " ");
+        // Answered after the steward withdrew it: the owner's word stands over the withdrawal, and is
+        // delivered like any other answer.
+        q.WithdrawnAt = null;
+        q.WithdrawnBecause = null;
 
         // A proposed idea is committed on a yes, and is no decision: ideas are the owner's text.
         var idea = q.ProposedFile is not null;
@@ -2418,6 +2447,23 @@ public partial class StewardService
         var exported = cfg is not null ? await ExportDecisionsAsync(cfg, ct) : null;
         _heartbeat?.Wake();
         return new StewardReply("recorded", string.Join("; ", new[] { exported, ideaDone, storyDone }.Where(x => x is not null)) is { Length: > 0 } w ? w : null);
+    }
+
+    /// <summary>
+    /// The owner asking for a question the steward withdrew back: it waits again, as it was asked,
+    /// under the same key. The owner's alone - no steward verb reaches it - so a steward cannot put a
+    /// question back that it took away, or take one the owner kept.
+    /// </summary>
+    public async Task<StewardReply> OwnerReopensQuestionAsync(string projectKey, string key, CancellationToken ct = default)
+    {
+        var q = await _db.StewardQuestions.FirstOrDefaultAsync(x => x.ProjectKey == projectKey && x.Key == key, ct);
+        if (q is null) return Refuse("not-waiting", $"No question named \"{key}\".");
+        if (q.Answer is not null) return Refuse("not-waiting", $"\"{key}\" was answered on {q.AnsweredAt:yyyy-MM-dd}.");
+        if (q.WithdrawnAt is null) return Refuse("not-withdrawn", $"\"{key}\" is still waiting.");
+        q.WithdrawnAt = null;
+        q.WithdrawnBecause = null;
+        await _db.SaveChangesAsync(ct);
+        return new StewardReply("reopened", null);
     }
 
     /// <summary>The rewording of a story sentence under the option the answer starts with.</summary>
@@ -3017,6 +3063,7 @@ public partial class StewardService
         if (q is not null)
         {
             (q.Answer, q.AnsweredAt) = (summary, DateTime.UtcNow);
+            (q.WithdrawnAt, q.WithdrawnBecause) = (null, null);
             await StewardDue.MarkAsync(_db, projectKey, $"the owner answered {q.Key}");
         }
         else

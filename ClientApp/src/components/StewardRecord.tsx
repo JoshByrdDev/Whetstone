@@ -33,8 +33,10 @@ const READ = KINDS.filter(k => k.id !== 'Config' && k.id !== 'Action');
 
 type Mark = (id: number, mark: { handled?: boolean; release?: ReleaseKind }) => Promise<void>;
 
-export function StewardRecord({ entries, answered, onMark, onReadAllCalls, onKeep, onReverse, unit, onUnit }: {
+export function StewardRecord({ entries, answered, withdrawn, onReopen, onMark, onReadAllCalls, onKeep, onReverse, unit, onUnit }: {
   entries: StewardEntry[]; answered: StewardQuestion[]; onMark: Mark; onReadAllCalls: () => Promise<void>;
+  /** Questions the steward took back as moot, and asking for one back. */
+  withdrawn: StewardQuestion[]; onReopen: (key: string) => Promise<void>;
   onKeep: (id: number) => Promise<void>; onReverse: (id: number, because: string) => Promise<void>;
   /** Show only the notes that go out with this slice; null is all of them. */
   unit: number | null; onUnit: (unit: number | null) => void;
@@ -95,7 +97,41 @@ export function StewardRecord({ entries, answered, onMark, onReadAllCalls, onKee
             </div>
           )}
       </Fold>
+
+      <Withdrawn rows={withdrawn} onReopen={onReopen} />
     </>
+  );
+}
+
+/**
+ * Questions the steward took back because nothing hangs on them now, with what it said settled
+ * each. A withdrawal decides nothing, so each can be asked for back, and then waits like any other.
+ */
+function Withdrawn({ rows, onReopen }: { rows: StewardQuestion[]; onReopen: (key: string) => Promise<void> }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  if (rows.length === 0) return null;
+  const reopen = async (key: string) => {
+    setBusy(key);
+    try { await onReopen(key); } finally { setBusy(null); }
+  };
+  return (
+    <Fold id="withdrawn" title="Withdrawn by the steward" colour={TIER.backlog.c} count={rows.length}>
+      <div className="flex flex-col gap-2 mb-8">
+        {rows.map(q => (
+          <Panel key={q.key}>
+            <div style={{ font: `600 12.5px ${BODY}`, color: 'var(--w-t200)' }}>{q.question}</div>
+            <div style={{ font: `400 12.5px/1.5 ${BODY}`, color: 'var(--w-t400)', marginTop: 4 }}>{q.withdrawnBecause}</div>
+            <div className="flex items-center gap-3 flex-wrap" style={{ marginTop: 6 }}>
+              <div style={label()}>{q.key} - withdrawn {ago(q.withdrawnAt)}</div>
+              <GhostButton disabled={busy === q.key} onClick={() => reopen(q.key)}
+                title="Put it back on your list, as it was asked">
+                {busy === q.key ? 'Asking again' : 'Ask me again'}
+              </GhostButton>
+            </div>
+          </Panel>
+        ))}
+      </div>
+    </Fold>
   );
 }
 

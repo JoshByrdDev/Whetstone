@@ -46,6 +46,9 @@ export interface StewardQuestion {
   askedAt: string;
   answer?: string | null;
   answeredAt?: string | null;
+  /** When the steward took it back because nothing hangs on it now, and why. */
+  withdrawnAt?: string | null;
+  withdrawnBecause?: string | null;
 }
 
 export interface StewardPage {
@@ -73,6 +76,8 @@ export interface StewardPage {
   resting: boolean;
   waiting: StewardQuestion[];
   answered: StewardQuestion[];
+  /** Questions the steward withdrew as moot, newest first; the owner can ask for one back. */
+  withdrawn?: StewardQuestion[];
 }
 
 export interface StewardEntry {
@@ -169,6 +174,11 @@ export const answerStewardQuestion = (project: string, key: string, answer: stri
   fetch(`/api/steward/questions/${encodeURIComponent(key)}/answer?${q(project)}`, {
     method: 'POST', headers: jsonHeaders, body: JSON.stringify({ answer, replaces, story }),
   }).then(json<{ answer: string }>);
+
+/** Ask for a question the steward withdrew back: it waits on you again. */
+export const reopenStewardQuestion = (project: string, key: string) =>
+  fetch(`/api/steward/questions/${encodeURIComponent(key)}/reopen?${q(project)}`, { method: 'POST' })
+    .then(json<{ answer: string }>);
 
 /** A ticket's place among the slices: the slice's number and the outcomes it carries. */
 export interface TicketPlanLink { unit: number; outcomes: string[] }

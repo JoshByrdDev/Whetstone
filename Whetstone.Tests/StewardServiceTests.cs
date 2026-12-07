@@ -1177,6 +1177,64 @@ public partial class StewardServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_question_nothing_hangs_on_is_withdrawn_off_the_owners_list_and_decides_nothing()
+    {
+        await Begin();
+        await In(s => s.AskAsync("alpha", Question()));
+        Assert.Equal("bad-request", (await In(s => s.WithdrawQuestionAsync("alpha", "sms-provider", "  "))).Answer);
+        Assert.Equal("not-waiting", (await In(s => s.WithdrawQuestionAsync("alpha", "no-such-question", "Fixed by #12."))).Answer);
+        Assert.Equal("withdrawn", (await In(s => s.WithdrawQuestionAsync("alpha", "sms-provider", "Fixed by #12."))).Answer);
+        Assert.Equal("not-waiting", (await In(s => s.WithdrawQuestionAsync("alpha", "sms-provider", "Fixed by #12."))).Answer);
+
+        Assert.Contains("\"waitingOnOwner\":[]", Json(await In(s => s.StatusAsync("alpha"))));
+        await In(s => s.EndAsync("alpha", "withdrew a moot question", true));
+        Assert.False((await In0(s => s.DueAsync("alpha"))).Due);   // a withdrawal is no answer, and wakes nothing
+        await using (var ctx = NewCtx())
+        {
+            Assert.Empty(ctx.StewardDecisions.Where(d => d.ProjectKey == "alpha"));
+            var q = ctx.StewardQuestions.Single(x => x.Key == "sms-provider");
+            Assert.Null(q.Answer);
+            Assert.Equal("Fixed by #12.", q.WithdrawnBecause);
+        }
+        // Withdrawn is not forgotten: the key stays taken.
+        await Begin();
+        Assert.Equal("already-asked", (await In(s => s.AskAsync("alpha", Question()))).Answer);
+    }
+
+    [Fact]
+    public async Task Only_the_owner_puts_a_withdrawn_question_back_and_their_answer_stands_over_the_withdrawal()
+    {
+        await Begin();
+        await In(s => s.AskAsync("alpha", Question()));
+        Assert.Equal("not-withdrawn", (await In(s => s.OwnerReopensQuestionAsync("alpha", "sms-provider"))).Answer);
+        await In(s => s.WithdrawQuestionAsync("alpha", "sms-provider", "Fixed by #12."));
+
+        Assert.Equal("reopened", (await In(s => s.OwnerReopensQuestionAsync("alpha", "sms-provider"))).Answer);
+        Assert.Contains("sms-provider", Json(await In(s => s.StatusAsync("alpha"))));
+
+        // Withdrawn again, then answered anyway: the answer is recorded and the withdrawal is gone.
+        await In(s => s.WithdrawQuestionAsync("alpha", "sms-provider", "Fixed by #12."));
+        Assert.Equal("recorded", (await In(s => s.OwnerAnswersAsync("alpha", "sms-provider", "The one we already pay for."))).Answer);
+        await using (var ctx = NewCtx())
+        {
+            var q = ctx.StewardQuestions.Single(x => x.Key == "sms-provider");
+            Assert.Null(q.WithdrawnAt);
+            Assert.NotNull(q.Answer);
+        }
+        Assert.Equal("not-waiting", (await In(s => s.WithdrawQuestionAsync("alpha", "sms-provider", "Fixed by #12."))).Answer);
+        Assert.Equal("not-waiting", (await In(s => s.OwnerReopensQuestionAsync("alpha", "sms-provider"))).Answer);
+    }
+
+    [Fact]
+    public async Task A_question_is_withdrawn_only_inside_a_run()
+    {
+        await Begin();
+        await In(s => s.AskAsync("alpha", Question()));
+        await In(s => s.EndAsync("alpha", "asked", true));
+        Assert.Equal("no-run", (await In(s => s.WithdrawQuestionAsync("alpha", "sms-provider", "Fixed by #12."))).Answer);
+    }
+
+    [Fact]
     public async Task A_question_must_carry_a_pick()
     {
         await Begin();

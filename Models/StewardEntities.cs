@@ -121,6 +121,17 @@ public class StewardQuestion
 
     /// <summary>The local day (yyyy-MM-dd) a reminder last went out, so there is one a day at most.</summary>
     public string? RemindedOn { get; set; }
+
+    /// <summary>
+    /// When the steward took the question back because nothing hangs on it any more - what held it
+    /// up was settled some other way. Null while it stands. A withdrawn question is not waiting: it
+    /// leaves the owner's list and the daily nudge, and decides nothing. The owner can ask for it
+    /// back (<c>StewardService.OwnerReopensQuestionAsync</c>), or answer it anyway.
+    /// </summary>
+    public DateTime? WithdrawnAt { get; set; }
+
+    /// <summary>Why it was withdrawn, in the steward's words, for the owner to read beside it.</summary>
+    public string? WithdrawnBecause { get; set; }
 }
 
 /// <summary>What kind of line a <see cref="StewardEntry"/> is.</summary>

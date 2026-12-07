@@ -311,6 +311,19 @@ public class StewardTools
             options?.Where(o => o.Changes is { Length: > 0 }).ToDictionary(o => o.Label, o => (IReadOnlyList<int>)o.Changes!), followUps,
             idea, story, slice, convention));
 
+    [McpServerTool(Name = "steward_withdraw_question"), Description(
+        "Take back a question you asked the owner that nothing hangs on any more - what held it up was settled another " +
+        "way, such as a ticket that fixed the cause. It leaves the owner's list and the daily reminder; it decides nothing, " +
+        "so treat it as never answered and do not act as if the owner had chosen any option. Say in because what settled " +
+        "it, by ticket number: the owner reads it beside the question and can ask for it back. Only for a question that " +
+        "is moot, never one you would rather decide yourself or one whose answer you still want. Do not leave a moot " +
+        "question waiting and say it is moot in your run summary instead: withdraw it.")]
+    public static Task<StewardReply> WithdrawQuestion(StewardService s,
+        [Description("The project key.")] string project,
+        [Description("The question's key, as you asked it.")] string key,
+        [Description("What settled it, so nothing hangs on the answer now - name the ticket or change.")] string because) =>
+        s.WithdrawQuestionAsync(project, key, because);
+
     [McpServerTool(Name = "steward_record_call"), Description(
         "Record a call you made for the owner about one ticket - an answer you gave it, a choice you made in filing it, what " +
         "you kept or sent back at its review - in two or three lines: what was asked or chosen, the choice, the place that " +

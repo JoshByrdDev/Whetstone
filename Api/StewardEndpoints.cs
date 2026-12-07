@@ -51,7 +51,7 @@ public static class StewardEndpoints
                 .Where(q => q.ProjectKey == project).OrderBy(q => q.AskedAt).ToListAsync(ct);
             var (due, dueReason) = await steward.DueAsync(project!, ct);
             // The decisions a waiting question touches, as the owner reads them beside it.
-            var touched = questions.Where(q => q.Answer is null).SelectMany(q => StewardService.Numbers(q.Touches)).Distinct().ToList();
+            var touched = questions.Where(q => q.Answer is null && q.WithdrawnAt is null).SelectMany(q => StewardService.Numbers(q.Touches)).Distinct().ToList();
             var rules = await db.StewardDecisions.AsNoTracking().Where(d => d.ProjectKey == project && touched.Contains(d.Number))
                 .ToDictionaryAsync(d => d.Number, d => d.Rule, ct);
 
@@ -77,7 +77,9 @@ public static class StewardEndpoints
                 lastRunEndedAt = s?.LastRunEndedAt,
                 lastRunSummary = s?.LastRunSummary,
                 resting = s?.RestingAtSha is not null,
-                waiting = questions.Where(q => q.Answer is null).Select(q => Question(q, rules)),
+                waiting = questions.Where(q => q.Answer is null && q.WithdrawnAt is null).Select(q => Question(q, rules)),
+                // Taken back by the steward because nothing hangs on them now; the owner can ask for one back.
+                withdrawn = questions.Where(q => q.Answer is null && q.WithdrawnAt is not null).OrderByDescending(q => q.WithdrawnAt).Select(q => Question(q, null)),
                 answered = questions.Where(q => q.Answer is not null).OrderByDescending(q => q.AnsweredAt).Select(q => Question(q, null)),
             });
         });
@@ -312,6 +314,13 @@ public static class StewardEndpoints
             return r.Answer == "recorded" ? Results.Ok(r) : Results.BadRequest(r);
         });
 
+        // The owner asking for a question the steward withdrew back. No tool behind it.
+        app.MapPost("/api/steward/questions/{key}/reopen", async (string key, string? project, StewardService steward, CancellationToken ct) =>
+        {
+            var r = await steward.OwnerReopensQuestionAsync(project ?? "", key, ct);
+            return r.Answer == "reopened" ? Results.Ok(r) : Results.BadRequest(r);
+        });
+
         // A ticket's flags that are the owner's, and clearing one so the steward may merge past it.
         // The owner's: there is no tool behind either, so a steward cannot clear its own way.
         app.MapGet("/api/steward/tickets/{id:int}/flags", async (int id, string? project, StewardService steward, CancellationToken ct) =>
@@ -455,5 +464,7 @@ public static class StewardEndpoints
         q.AskedAt,
         q.Answer,
         q.AnsweredAt,
+        q.WithdrawnAt,
+        q.WithdrawnBecause,
     };
 }
