@@ -1,0 +1,127 @@
+using Microsoft.EntityFrameworkCore;
+using Whetstone.Models;
+using Whetstone.Persistence;
+
+namespace Whetstone.Services;
+
+/// <summary>
+/// A review of a whole feature branch before its pull request into the project's base
+/// (docs/feature-review-plan.md). Where a project lets a feature's tickets merge straight into the
+/// feature branch (<see cref="ProjectConfig.FeatureMergeOn"/>), each ticket is reviewed alone and
+/// nobody reads the combined diff until the pull request to the base - which is where the defects
+/// that live between two tickets were being found, by a person. This files a peer-review ticket
+/// over <c>&lt;base&gt;...feature/&lt;name&gt;</c>: the review track, unchanged, pointed at our own branch.
+/// <para>
+/// Filed into the Backlog, never into the queue: a feature drains and refills as its tickets are
+/// filed one at a time, and only the owner knows when it is finished. There is at most one open
+/// review of a feature; a second press, or a second drain, finds it rather than filing another.
+/// The review reads origin's feature branch at its own claim, so one filed early is not stale.
+/// </para>
+/// </summary>
+public class FeatureReview
+{
+    /// <summary>How the ticket is titled, and how the review-pr skill recognises one.</summary>
+    public const string TitlePrefix = "Whole-feature review: ";
+
+    private readonly DashboardDbContext _db;
+    private readonly TicketService _tickets;
+    private readonly TicketGitService _git;
+    private readonly ProjectRegistry _registry;
+
+    public FeatureReview(DashboardDbContext db, TicketService tickets, TicketGitService git, ProjectRegistry registry)
+    {
+        _db = db;
+        _tickets = tickets;
+        _git = git;
+        _registry = registry;
+    }
+
+    /// <summary>
+    /// What a filing did. <paramref name="TicketId"/> is the review ticket - new, or the open one
+    /// that was already there - and null when nothing was filed, with <paramref name="Note"/> saying why.
+    /// </summary>
+    public record Filed(int? TicketId, bool Created, string? Note);
+
+    /// <summary>
+    /// After a ticket merged into its feature branch: files the review once no delivery ticket on
+    /// that branch is still open. Quiet (no ticket, no note) while some are.
+    /// </summary>
+    public async Task<Filed> AfterMergeAsync(string projectKey, string feature, CancellationToken ct = default)
+    {
+        var open = await _db.Tickets.AsNoTracking()
+            .CountAsync(t => t.ProjectKey == projectKey && t.Track == TicketTrack.Delivery
+                             && t.BaseBranch == feature && t.Phase != TicketPhase.Done, ct);
+        return open > 0 ? new Filed(null, false, null) : await FileAsync(projectKey, feature, ct);
+    }
+
+    /// <summary>Files the review of <paramref name="feature"/>, or finds the open one.</summary>
+    public async Task<Filed> FileAsync(string projectKey, string feature, CancellationToken ct = default)
+    {
+        feature = feature?.Trim() ?? "";
+        var cfg = _registry.GetProjectConfig(projectKey);
+        if (cfg.MergeInsteadOfPr || cfg.IsTfvc)
+            return new Filed(null, false, $"{cfg.DisplayName} merges every ticket on this machine, so there is no pull request into its base to review ahead of.");
+
+        var projectBase = await _git.TicketBaseBranchAsync(projectKey, null, ct);
+        if (feature.Length == 0 || string.Equals(feature, projectBase, StringComparison.Ordinal))
+            return new Filed(null, false, "Name a feature branch: the project's own base has no pull request into itself.");
+
+        var mine = await _db.Tickets.AsNoTracking()
+            .Where(t => t.ProjectKey == projectKey && t.Track == TicketTrack.Delivery && t.BaseBranch == feature)
+            .OrderBy(t => t.Id)
+            .ToListAsync(ct);
+        if (mine.Count == 0)
+            return new Filed(null, false, $"No ticket of {cfg.DisplayName} is based on '{feature}', so the board has nothing of its own to review there. A branch of someone else's is filed as a peer review from the new-ticket form.");
+
+        var existing = await _db.Tickets.AsNoTracking()
+            .Where(t => t.ProjectKey == projectKey && t.Track == TicketTrack.Review && t.Phase != TicketPhase.Done
+                        && t.ReviewTarget != null && t.ReviewTarget.SourceBranch == feature)
+            .Select(t => (int?)t.Id)
+            .FirstOrDefaultAsync(ct);
+        if (existing is { } id)
+            return new Filed(id, false, $"#{id} is already the open review of {feature}.");
+
+        string? repos = null;
+        if (cfg.IsMultiRepo)
+        {
+            var onOrigin = await _git.ReviewReposOnOriginAsync(projectKey, feature, ct);
+            if (Api.TicketEndpoints.ReviewReposError(cfg, feature, null, onOrigin, out repos) is { } error)
+                return new Filed(null, false, error);
+        }
+
+        var t = await _tickets.CreateAsync(projectKey, TitlePrefix + feature, Describe(feature, projectBase, mine),
+            null, null, TicketPhase.Backlog, track: TicketTrack.Review,
+            reviewTarget: new ReviewTarget { SourceBranch = feature, Repos = repos });
+        return new Filed(t.Id, true, null);
+    }
+
+    /// <summary>
+    /// The review ticket's description: what it is for, and the tickets whose work the branch holds,
+    /// so the run can read each one's record and look for what lives between them.
+    /// </summary>
+    public static string Describe(string feature, string projectBase, IReadOnlyList<Ticket> tickets)
+    {
+        var lines = tickets.Select(t =>
+        {
+            var name = string.IsNullOrWhiteSpace(t.Title) ? t.IssueKey ?? "(untitled)" : t.Title!.Trim();
+            var key = !string.IsNullOrWhiteSpace(t.IssueKey) && !string.IsNullOrWhiteSpace(t.Title) ? $" ({t.IssueKey})" : "";
+            var state = t.Phase == TicketPhase.Done ? "merged" : $"still open, {t.Phase}";
+            return $"- #{t.Id} {name}{key} - {state}";
+        });
+        return $"""
+            A whole-feature review of `{feature}` before its pull request into `{projectBase}`. Every ticket
+            below was reviewed alone and merged straight into the feature branch; nothing has yet read
+            them together. Read the combined diff, `{projectBase}...{feature}`, for what lives between
+            tickets - a rule one added that another's path does not keep, a key one writes that another
+            reads by half - against the stories they were all built for.
+
+            The tickets merged into it:
+
+            {string.Join("\n", lines)}
+
+            This is the board's own branch, not another developer's: stage what you find as review
+            comments as usual. The owner turns each into a fix ticket on `{feature}` before raising the
+            pull request; nothing here is sent anywhere.
+            """.ReplaceLineEndings("\n");
+    }
+}

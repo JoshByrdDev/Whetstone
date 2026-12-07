@@ -7,6 +7,7 @@ namespace Whetstone.Api;
 
 /// <summary>What the PR button was asked to raise. Both fields default to the ticket's own words.</summary>
 public record CreatePrRequest(string? Title, string? Description);
+public record FeatureReviewRequest(string? Branch);
 
 /// <summary>
 /// Put a ticket under PR review, or take it out. <paramref name="ReviewedOn"/> names what the reviewer
@@ -339,7 +340,7 @@ public static class GitEndpoints
         // repo changes nothing in all of them, and the body names the files.
         app.MapPost("/api/tickets/{id:int}/git/merge-feature", async (
             int id, CreatePrRequest? req, TicketService tickets, TicketGitService git, ProjectRegistry registry,
-            CancellationToken ct) =>
+            FeatureReview featureReview, CancellationToken ct) =>
         {
             var t = await tickets.GetAsync(id);
             if (t is null) return Results.NotFound();
@@ -377,7 +378,35 @@ public static class GitEndpoints
                     PhaseNote = $"The ticket was left in {t.Phase}: only a ticket at NeedsReview can be signed off to Done, so move it by hand.",
                 };
 
+            // The last open ticket of the feature has landed: nobody has read the tickets together, and
+            // the next reader would be whoever reviews the pull request into the base. A review of the
+            // whole branch is filed into the Backlog, for the owner to start when the feature is finished.
+            if (result.MovedToDone)
+            {
+                var filed = await featureReview.AfterMergeAsync(t.ProjectKey, result.BaseBranch, ct);
+                if (filed is { Created: true, TicketId: { } reviewId })
+                {
+                    await tickets.AddCommentAsync(id,
+                        $"Every ticket on `{result.BaseBranch}` is now merged, so #{reviewId} was filed in the Backlog: a review of the whole "
+                        + "feature branch against the base, to run before its pull request is raised.", AuthorKind.System);
+                    result = result with { FeatureReviewTicketId = reviewId };
+                }
+            }
+
             return Results.Ok(result);
+        });
+
+        // A review of a whole feature branch, filed by hand (docs/feature-review-plan.md): the same
+        // filing the last merge into the feature makes, for a feature the owner calls finished sooner,
+        // or whose review was closed and wants another pass. Answers the open one when there is one.
+        app.MapPost("/api/projects/{key}/feature-review", async (
+            string key, FeatureReviewRequest req, ProjectRegistry registry, FeatureReview featureReview, CancellationToken ct) =>
+        {
+            if (!registry.IsEnabled(key)) return Results.NotFound();
+            var filed = await featureReview.FileAsync(key, req.Branch ?? "", ct);
+            return filed.TicketId is null
+                ? Results.BadRequest(new { error = filed.Note })
+                : Results.Ok(new { ticketId = filed.TicketId, created = filed.Created, note = filed.Note });
         });
 
         // ---- TFVC check-in --------------------------------------------------

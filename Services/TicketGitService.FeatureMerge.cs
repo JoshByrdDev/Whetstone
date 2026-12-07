@@ -34,6 +34,9 @@ public record FeatureMergeResult(
     public bool MovedToDone { get; init; }
     public string? PhaseNote { get; init; }
 
+    /// <summary>The whole-feature review this merge filed, its ticket being the feature's last open one (<see cref="FeatureReview"/>).</summary>
+    public int? FeatureReviewTicketId { get; init; }
+
     /// <summary>The merge commit to record on the ticket: the first repo that has one.</summary>
     public string? MergeSha => Repos.FirstOrDefault(r => r.MergeSha is not null)?.MergeSha;
 }

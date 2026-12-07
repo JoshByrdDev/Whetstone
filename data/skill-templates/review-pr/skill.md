@@ -61,6 +61,22 @@ When it does, every repo their branch has work in is marked **under review**, ch
 - `add_review_comment` per finding, as you find it. `set_review_verdict` once, at the end.
 - `set_reviewed_commit` once, at the start - except in a workspace of several repos, where it is already recorded.
 
+## A whole-feature review - only when the title starts with `Whole-feature review:`
+
+The board files one of these when the last open ticket of a feature branch merges into it (or the owner files it by hand): every ticket of the feature was planned, built, QA'd and reviewed **alone**, and merged straight into the feature branch with no pull request, so nothing has yet read them together. Left alone, the first reader of the combined change is whoever reviews the feature's pull request into the base - and the defects that live **between** tickets are found there, by a person, after every phase passed each half.
+
+The branch is this board's own, not another developer's, but everything above still holds: you change nothing, and every finding is a staged comment the owner turns into a fix ticket on the feature branch before raising its pull request. On top of Part A as written:
+
+- **Read every ticket the description lists** with `get_ticket` - its description, its linked issue's acceptance criteria (`get_issue_context`), its master notes and its owner's answers. They are the spec of the whole; the feature's story or stories, in the parent chain, are what they were all for.
+- **Judge the combined diff, `<target>...HEAD`, against the stories, not against each ticket's plan.** A fix ticket's notes can reverse a story's criterion; where the branch departs from a criterion, say which ticket's note or answer chose it. A departure the owner chose is a line in your verdict for them to confirm; one nobody chose is a finding.
+- **Look where two tickets meet.** A shared function two tickets each changed; a rule one ticket added that another ticket's path does not keep; a record one ticket writes that another reads. Name the two tickets in the comment.
+- **Run the four cross-path checks over the whole branch**, each in your verdict with what you found:
+  - *A filter on one of several writes from the same set* - the evidence rows filtered to the selected items, the values and dates written from the whole list.
+  - *A composite key matched by half* - the server keys a membership on role and organization; the client finds "my" row by role alone.
+  - *A value derived on read, read elsewhere from storage* - the API fills an empty due date with a default in memory; a job reads the column and finds nothing.
+  - *A feature-only rule scoped wider than the feature* - a group-only rule written into the shared path, changing what a single member's completion does.
+- **In Part B, drive the crossings and the unchanged path.** Items that put two tickets' behaviour in one session, and one that drives each shared function the branch alters through its pre-existing, non-feature path, asserting it behaves as it does on the base.
+
 ## Code search - `codebase-retrieval` first for "where" and "how"
 
 When the `auggie` MCP server is in your tool list, its `codebase-retrieval` tool (`mcp__auggie__codebase-retrieval`) is a semantic index of this worktree. If your tools are deferred, **load it in the same call as the ticket tools** - no step below names it, so a worker that does not load it up front never uses it.

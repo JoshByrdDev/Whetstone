@@ -185,6 +185,8 @@ builder.Services.AddScoped<TicketDependencyService>();
 builder.Services.AddScoped<ResourceLeaseService>();
 // Stored Classroom analyses, and the one rule about which tickets can have one.
 builder.Services.AddScoped<TicketAnalysisService>();
+// A feature branch's own review before its pull request into the base (docs/feature-review-plan.md).
+builder.Services.AddScoped<FeatureReview>();
 // The owner's filing tags. Its own service rather than more surface on TicketService, because
 // nothing a worker can reach may ever read one - see Models/Labels.cs.
 builder.Services.AddScoped<TicketLabelService>();

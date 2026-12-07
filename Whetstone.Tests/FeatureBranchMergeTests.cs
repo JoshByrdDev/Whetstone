@@ -193,6 +193,58 @@ public class FeatureBranchMergeTests : IDisposable
         Assert.Contains("checked out", web.LocalNote);
     }
 
+    // ---- the whole-feature review (FeatureReview, docs/feature-review-plan.md) ----------------------
+
+    private FeatureReview FeatureReviewOn(DashboardDbContext ctx) => new(ctx, new TicketService(ctx), _svc, _registry);
+
+    [Fact]
+    public async Task The_feature_review_is_filed_once_its_last_open_ticket_has_merged_and_only_once()
+    {
+        using var ctx = new DashboardDbContext(_options);
+        var reviews = FeatureReviewOn(ctx);
+
+        // A ticket on the feature is still open: nothing is filed, and nothing is said.
+        var quiet = await reviews.AfterMergeAsync("alpha", Feature);
+        Assert.Null(quiet.TicketId);
+        Assert.Null(quiet.Note);
+
+        var fix = ctx.Tickets.Single(t => t.ProjectKey == "alpha" && t.BaseBranch == Feature);
+        fix.Phase = TicketPhase.Done;
+        ctx.SaveChanges();
+
+        var filed = await reviews.AfterMergeAsync("alpha", Feature);
+        Assert.True(filed.Created);
+        var review = ctx.Tickets.AsNoTracking().Include(t => t.ReviewTarget).Single(t => t.Id == filed.TicketId);
+        Assert.Equal(TicketTrack.Review, review.Track);
+        Assert.Equal(TicketPhase.Backlog, review.Phase);
+        Assert.Equal(FeatureReview.TitlePrefix + Feature, review.Title);
+        Assert.Equal(Feature, review.ReviewTarget!.SourceBranch);
+        // Read against the project's base, which is what its pull request will target.
+        Assert.Null(review.ReviewTarget.TargetBranch);
+        Assert.Equal(new[] { "alpha-web", "alpha-api" }, ReviewRepos.Parse(review.ReviewTarget.Repos));
+        Assert.Contains($"#{fix.Id} A fix on the feature - merged", review.Description);
+        Assert.Contains($"main...{Feature}", review.Description);
+
+        // A second drain, or a press by hand, finds the open review rather than filing another.
+        var again = await reviews.FileAsync("alpha", Feature);
+        Assert.False(again.Created);
+        Assert.Equal(filed.TicketId, again.TicketId);
+        Assert.Single(ctx.Tickets.AsNoTracking().Where(t => t.ProjectKey == "alpha" && t.Track == TicketTrack.Review));
+    }
+
+    [Fact]
+    public async Task A_feature_review_is_refused_where_there_is_no_feature_of_the_boards_to_review()
+    {
+        using var ctx = new DashboardDbContext(_options);
+        var reviews = FeatureReviewOn(ctx);
+
+        Assert.Contains("own base", (await reviews.FileAsync("alpha", "main")).Note);
+        Assert.Contains("No ticket", (await reviews.FileAsync("alpha", "feature/PROJ-999")).Note);
+        // A project that merges every ticket locally has no pull request into its base to get ahead of.
+        Assert.Contains("merges every ticket", (await reviews.FileAsync("charlie", Feature)).Note);
+        Assert.Empty(ctx.Tickets.AsNoTracking().Where(t => t.Track == TicketTrack.Review));
+    }
+
     // ---- fixture ---------------------------------------------------------------------------------
 
     private string Hub(string dir) => Path.Combine(_project, dir);
