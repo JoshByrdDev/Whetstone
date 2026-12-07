@@ -68,6 +68,21 @@ A ticket can come here from its final review: the owner read finished work, aske
 
 `acknowledge_note` with what you planned. The review gate is on for this pass whatever the ticket's setting, so the owner sees the plan before anything is built.
 
+### 1b. Hold the notes to the story - only when the ticket has an `issueKey`
+
+The master notes and the owner's notes outrank the linked issue, and they still do. What they may not do is overrule it without the owner knowing. A fix ticket's notes are written about one case, often in a hurry, and one that reads "any member completes it, the first one wins" where the story says each member completes their own will be built exactly as written and found by a reviewer at the feature's pull request - unless this phase puts the two side by side first.
+
+Before you plan:
+
+1. **List the acceptance criteria** - the issue's own and every ancestor's in `parentChain` - and, where the ticket or an ancestor points at a prototype, what the screens show (1 above: `request_prototype_screens`, then `read_prototype_source` for a screen that cannot be taken).
+2. **Read each master note and each owner's note or answer against that list.** A conflict is a note that, built as written, makes a criterion false, or makes a screen do something the prototype does not.
+3. **Each conflict is a `Blocked` question before any work item hangs on it.** Quote the criterion word for word in the question's `why`, beside the note that reverses it. Give options, and end each option's `detail` with whether it matches the story ("Matches the story." / "Departs from the story: <criterion>."). Mark `recommended` the one you would take, and say why in `why` - which is usually the story, unless the note is clearly the newer decision about exactly that case.
+4. **Not asked again:** a note that names the criterion and says to depart from it, or the owner's answer to this very question. That deviation is chosen: plan it, and list it in your hand-off comment under **Deviations from the story**, quoting the criterion and the note or answer that chose it.
+
+**Two criteria that cannot both hold are the same kind of question.** "One link per person, one session" beside "a group signs when the group's turn comes" describes two different builds; a plan on either one silently fails the other. Quote both lines and ask which governs, or how they combine - never pick one because it was easier to plan.
+
+Say in your hand-off comment that you made this comparison and what it found, one line where it found nothing.
+
 ### 2. Confirm your workspace
 Your working directory is a git **worktree** that belongs to this ticket alone. The heartbeat created it and checked out this ticket's own feature branch in it before you started - there is nothing for you to set up.
 
@@ -170,6 +185,7 @@ Work items are your job; QA items are not, and QA writes its own from the finish
 
 You are the phase that reads the request cold, so you are the most likely to find that it cannot be built as written. Route it, do not paper over it:
 
+- **A note reverses an acceptance criterion, or two criteria cannot both hold** -> 1b: a question quoting the lines, with options that each say whether they match the story.
 - **It contradicts itself**, or the acceptance criteria contradict the description, or a work item would have to guess at something central that a wrong guess would waste the whole build on -> `add_comment` with the specific questions, then `set_phase` to `Blocked` with the contradiction or the one question in the `reason`. That text is what the human answers, and it is quoted back to the run that picks the ticket up, so make it stand on its own: "AC 3 says the export is CSV, the description says XLSX - which?" beats "requirements unclear".
 - **It is thin but coherent** - underspecified in ways a reasonable reading settles -> plan it on that reading, and say in your comment which reading you took and what you assumed. Do not block on a question you can answer yourself from the repo, the notes store, the ticket's attachments, the linked issue, or its `parentChain`; read those first.
 
