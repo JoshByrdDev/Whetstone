@@ -263,4 +263,23 @@ public class AnalysisPromptTests
         Assert.DoesNotContain("the whole map in one sentence", without);
         Assert.DoesNotContain("`shot` is the `order` of the QA screenshot", without);
     }
+
+    /// <summary>
+    /// The four checks a person found at a feature's final review, every one of them after each
+    /// phase had read the change alone and passed it. They are asked for on every analysis, map or
+    /// no map, and they sit inside section 7 as a list a markdown reader keeps as a list - four
+    /// spaces of the template's indent left on them would turn them into a code block.
+    /// </summary>
+    [Fact]
+    public void Every_analysis_runs_the_four_cross_path_checks()
+    {
+        foreach (var prompt in new[] { Prompt(Empty), Prompt(Map(new DescriptionSegmenter.Source(null, null, "- An ask"))) })
+        {
+            Assert.Contains("\n   - **A filter on one of several writes from the same set.**", prompt);
+            Assert.Contains("\n   - **A composite key matched by half.**", prompt);
+            Assert.Contains("\n   - **A value derived on read, read elsewhere from storage.**", prompt);
+            Assert.Contains("\n   - **A feature-only rule scoped wider than the feature.**", prompt);
+            Assert.DoesNotContain("\n        - **A filter on one", prompt);
+        }
+    }
 }

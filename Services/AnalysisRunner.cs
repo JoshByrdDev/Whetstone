@@ -729,6 +729,29 @@ public class AnalysisRunner : IAnalysisExecutor
         7. **What would catch you out** - `callout` blocks. The thing that surprises a competent reader
            is the highest-value sentence in this whole document. Include the edge case, the ordering
            constraint, the invariant that is not obvious from the code.
+
+           **Run these four checks on every change before you write this section.** Each is a defect
+           a person found at a feature's final review, after every phase had read the change on its
+           own and passed it. Each that this change trips is a `risk`; each it could reach but you
+           confirmed it does not is worth one clause in "How we know it works".
+
+           - **A filter on one of several writes from the same set.** Where the change builds more
+             than one write from one collection, the same filter must reach every one of them. The
+             evidence rows are filtered to the selected items, but the values and dates are still
+             written from the whole list.
+           - **A composite key matched by half.** Where the server identifies something by more than
+             one field, every client lookup, cache key and comparison must use all of them. The
+             server keys a membership on role and organization; the screen finds "my" row by role
+             alone, and picks the wrong one for a person holding that role in two organizations.
+           - **A value derived on read, read elsewhere from storage.** Where the change computes a
+             default or a fallback in memory as it reads, find every other path that reads the same
+             field - a report, an export, a job, another endpoint - straight from the database. The
+             API fills an empty due date with the plan's default, and the reminder job reads the
+             column, finds it empty, and sends nothing.
+           - **A feature-only rule scoped wider than the feature.** Where the change adds a rule for
+             a new case to a function the old cases also run through, read that function as the old
+             case. A rule meant only for groups is written into the shared completion path, and a
+             single member's completion now behaves differently.
         8. **Where to look** - a `readingPath` block: 4-8 steps as `file:line` locations, ordered as a
            route ("start here, then here"), each with what it is and why it is the next stop.
         9. **Worth sitting with** - one `question` block. Something this change raises but does not
