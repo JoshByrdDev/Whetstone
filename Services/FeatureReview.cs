@@ -109,13 +109,13 @@ public class FeatureReview
             return $"- #{t.Id} {name}{key} - {state}";
         });
         return $"""
-            A whole-feature review of `{feature}` before its pull request into `{projectBase}`. Every ticket
-            below was reviewed alone and merged straight into the feature branch; nothing has yet read
+            A whole-feature review of `{feature}` before its pull request into `{projectBase}`. Each ticket
+            below is reviewed alone and merges straight into the feature branch; nothing has yet read
             them together. Read the combined diff, `{projectBase}...{feature}`, for what lives between
             tickets - a rule one added that another's path does not keep, a key one writes that another
             reads by half - against the stories they were all built for.
 
-            The tickets merged into it:
+            The feature's tickets:
 
             {string.Join("\n", lines)}
 
