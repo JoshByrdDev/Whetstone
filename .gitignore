@@ -60,6 +60,10 @@ data/map-shots/
 # and DashboardPaths.MigrateLegacyAttachmentCache only moves it on the next startup.
 data/issue-attachments/
 data/jira-attachments/
+# A prototype's screens and its fetched front-end code, kept per project key
+# (PrototypeScreenService, PrototypeSourceService): another project's material, and regenerable.
+data/prototype-screens/
+data/prototype-source/
 # Voiced walkthrough lines (regenerable from the stored script), and the narrator's own install:
 # its dependencies, which also hold the ~90MB voice model it downloads once (transformers.js caches
 # it under node_modules). The script and package.json are source.
