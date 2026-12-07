@@ -34,7 +34,40 @@ public record SliceSyncResult(string Answer, int Commits, IReadOnlyList<string> 
 /// The lines from the WHOLE output that name what failed - a failing test, an assertion, a compiler
 /// error - picked out because the tail alone often ends on a summary that names none of them.
 /// </param>
-public record CheckRun(bool Ok, bool TimedOut, string Output, IReadOnlyList<string>? Failures = null);
+/// <param name="RanAlone">Set on a check that passed only once its slow tests were run again on their
+/// own (<see cref="StewardCheck.RerunSlow"/>): those test files. What goes on the record.</param>
+public record CheckRun(bool Ok, bool TimedOut, string Output, IReadOnlyList<string>? Failures = null,
+    IReadOnlyList<string>? RanAlone = null);
+
+/// <summary>Runs one of a project's merge checks, as every place that runs them does.</summary>
+public static class MergeCheckRuns
+{
+    /// <summary>The environment variable a <see cref="StewardCheck.RerunSlow"/> command is handed its
+    /// test files in, separated by spaces. Each is a path as the runner printed it, which the
+    /// pattern that finds it keeps to letters, digits and <c>@ . / \ -</c>, so it is safe unquoted.</summary>
+    public const string SlowTestsVariable = "WHETSTONE_SLOW_TESTS";
+
+    /// <summary>
+    /// Run <paramref name="c"/> in <paramref name="dir"/>. When it fails only on tests that ran out of
+    /// their own time and the project says how to run them alone, they are run again at once, and
+    /// the answer is the re-run's: passed (with <see cref="CheckRun.RanAlone"/>), a real failure, or
+    /// slow again. A re-run that names nothing failing proved nothing, so the first answer stands.
+    /// </summary>
+    public static async Task<CheckRun> RunMergeCheckAsync(this IStewardGit git, string dir, StewardCheck c,
+        IReadOnlyDictionary<string, string> env, CancellationToken ct = default)
+    {
+        var timeout = TimeSpan.FromMinutes(c.TimeoutMinutes);
+        var run = await git.RunCheckAsync(dir, c.Run, timeout, env, ct);
+        if (run.Ok || c.RerunSlow.Length == 0 || !CheckFailures.OnlySlow(run.Failures, c.SlowFault)) return run;
+        var files = CheckFailures.TestFiles(run.Failures);
+        if (files.Count == 0) return run;
+
+        var alone = new Dictionary<string, string>(env) { [SlowTestsVariable] = string.Join(" ", files) };
+        var again = await git.RunCheckAsync(dir, c.RerunSlow, timeout, alone, ct);
+        if (again.Ok) return again with { RanAlone = files };
+        return again.TimedOut || again.Failures is { Count: > 0 } ? again : run;
+    }
+}
 
 /// <summary>A worktree the board made to run a merge's checks in, and how to give it back. <c>Dir</c> is null with <c>Error</c> when it could not be made.</summary>
 public record CheckTree(string? Dir, Func<Task> Release, string? Error);
@@ -87,17 +120,30 @@ public static class CheckFailures
     {
         if (failures is not { Count: > 0 } f || string.IsNullOrWhiteSpace(slowFault)) return false;
         var slow = new System.Text.RegularExpressions.Regex(slowFault, System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        var heads = 0;
         var bare = f.Select(Bare).ToList();
-        for (var i = 0; i < bare.Count; i++)
-        {
-            if (Real.IsMatch(bare[i]) && !slow.IsMatch(bare[i])) return false;
-            if (!Head.IsMatch(bare[i])) continue;
-            heads++;
-            var named = Enumerable.Range(i, 3).Where(j => j < bare.Count).Any(j => slow.IsMatch(bare[j]));
-            if (!named) return false;
-        }
-        return heads > 0;
+        if (bare.Any(l => Real.IsMatch(l) && !slow.IsMatch(l))) return false;
+        var heads = Enumerable.Range(0, bare.Count).Where(i => Head.IsMatch(bare[i])).ToList();
+        if (heads.Count == 0) return false;
+        bool SaysSlow(int i) => Enumerable.Range(i, 3).Where(j => j < bare.Count).Any(j => slow.IsMatch(bare[j]));
+        // A runner that lists each test as it finishes (vitest's "x name 20022ms") gives no reason
+        // there: the reason is in its summary, on the same test's FAIL line. So a list line with no
+        // file is only slow when a line that says so names the same test.
+        var slowNames = heads.Where(SaysSlow).Select(i => Named(bare[i]).Name).ToHashSet(StringComparer.Ordinal);
+        return heads.All(i => SaysSlow(i) || Named(bare[i]) is { File: null } n && slowNames.Contains(n.Name));
+    }
+
+    /// <summary>
+    /// A failing test's line, as its file (null when the line names none) and its own name: what
+    /// follows the last <c>&gt;</c>, without a duration after it. The same test's run-list line and
+    /// its summary line agree on the name, which is how one is paired with the other.
+    /// </summary>
+    private static (string? File, string Name) Named(string head)
+    {
+        var rest = Head.Replace(head, "", 1).Trim();
+        var file = TestFile.Match(rest);
+        rest = Regex.Replace(rest, @"\s+\d+(\.\d+)?m?s$", "");
+        var gt = rest.LastIndexOf(" > ", StringComparison.Ordinal);
+        return (file.Success ? file.Value.Replace('\\', '/') : null, (gt >= 0 ? rest[(gt + 3)..] : rest).Trim());
     }
 
     /// <summary>
@@ -118,6 +164,22 @@ public static class CheckFailures
             if (name.Length > 0 && !tests.Contains(name, StringComparer.OrdinalIgnoreCase)) tests.Add(name);
         }
         return tests;
+    }
+
+    /// <summary>
+    /// The test files the failing tests are in, for running them again: only where every failing test
+    /// names its file. One that names none cannot be run on its own, so then there are none.
+    /// </summary>
+    public static IReadOnlyList<string> TestFiles(IReadOnlyList<string>? failures)
+    {
+        if (failures is not { Count: > 0 }) return Array.Empty<string>();
+        var named = failures.Select(Bare).Where(l => Head.IsMatch(l)).Select(Named).ToList();
+        var filed = named.Where(n => n.File is not null).ToList();
+        // A run-list line with no file is the same test as a summary line that has one, or it
+        // cannot be run on its own.
+        if (filed.Count == 0 || named.Any(n => n.File is null && !filed.Any(x => x.Name == n.Name)))
+            return Array.Empty<string>();
+        return filed.Select(n => n.File!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     /// <summary>A test file's path on a failing test's line, without the line number after it.</summary>

@@ -77,7 +77,7 @@ public partial class StewardService
                 var env = new Dictionary<string, string> { [BaseRefVariable] = prep.BaseBranch };
                 foreach (var c in checks)
                 {
-                    var run = await _git.RunCheckAsync(tree.Dir, c.Run, TimeSpan.FromMinutes(c.TimeoutMinutes), env, ct);
+                    var run = await _git.RunMergeCheckAsync(tree.Dir, c, env, ct);
                     if (run.Ok) continue;
                     var why = c.MachineFault.Length > 0 && Regex.IsMatch(run.Output, c.MachineFault, RegexOptions.IgnoreCase)
                         ? $"'{c.Name}' did not get as far as checking anything, so nothing is proved either way."

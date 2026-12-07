@@ -818,6 +818,59 @@ public partial class StewardServiceTests : IDisposable
         Assert.Equal(TicketPhase.NeedsReview, (await Reload(id)).Phase);
     }
 
+    private void ConfigureRerunSlow() => Configure("full", $$"""
+        "slices": "docs/units",
+        "mergeChecks": [ { "name": "db tests", "run": "run-db-tests", "slowFault": "{{Slow.Replace("\\", "\\\\")}}", "rerunSlow": "rerun-slow" } ]
+        """);
+
+    [Fact]
+    public async Task Slow_tests_that_pass_when_run_again_on_their_own_let_the_merge_through_and_say_so()
+    {
+        ConfigureRerunSlow();
+        var id = await AtReview();
+        await Begin();
+        _git.Check = new CheckRun(false, false, "Test Files  2 failed | 375 passed", OnlyTimeouts);
+        _git.ChecksByCommand["rerun-slow"] = (new CheckRun(true, false, "Test Files  2 passed"), TimeSpan.Zero);
+
+        Assert.Equal("merged", (await In(s => s.MergeAsync("alpha", id))).Answer);
+        var (_, env) = Assert.Single(_git.Ran, r => r.Command == "rerun-slow");
+        Assert.Equal("src/orders.db.test.ts src/setup.db.test.ts", env![MergeCheckRuns.SlowTestsVariable]);
+        Assert.Equal("main", env[StewardService.BaseRefVariable]);
+        Assert.Contains(Entries(), e => e.Kind == StewardEntryKind.Call && e.Text.Contains("run again on their own, they passed")
+                                        && e.Text.Contains("src/orders.db.test.ts"));
+    }
+
+    [Fact]
+    public async Task Slow_tests_run_again_on_their_own_are_the_tickets_when_they_fail_and_the_machines_when_slow_again()
+    {
+        ConfigureRerunSlow();
+        var id = await AtReview();
+        await Begin();
+        _git.Check = new CheckRun(false, false, "Test Files  2 failed", OnlyTimeouts);
+
+        _git.ChecksByCommand["rerun-slow"] = (new CheckRun(false, false, "Test Files  1 failed",
+            new[] { " FAIL  src/orders.db.test.ts > keeps every record", "AssertionError: expected 3 to be 4" }), TimeSpan.Zero);
+        Assert.Equal("check-failed", (await In(s => s.MergeAsync("alpha", id))).Answer);
+
+        _git.ChecksByCommand["rerun-slow"] = (new CheckRun(false, false, "Test Files  1 failed", OnlyTimeouts.Take(2).ToArray()), TimeSpan.Zero);
+        Assert.Equal("check-timed-out", (await In(s => s.MergeAsync("alpha", id))).Answer);
+        Assert.Equal(TicketPhase.NeedsReview, (await Reload(id)).Phase);
+    }
+
+    [Fact]
+    public async Task A_rerun_that_names_nothing_failing_proves_nothing_and_slow_tests_with_no_file_are_not_rerun()
+    {
+        ConfigureRerunSlow();
+        var id = await AtReview();
+        await Begin();
+        _git.Check = new CheckRun(false, false, "Test Files  2 failed", OnlyTimeouts);
+        _git.ChecksByCommand["rerun-slow"] = (new CheckRun(false, false, "rerun-slow: command not found"), TimeSpan.Zero);
+        Assert.Equal("check-timed-out", (await In(s => s.MergeAsync("alpha", id))).Answer);
+
+        Assert.Equal(new[] { "src/orders.db.test.ts", "src/setup.db.test.ts" }, CheckFailures.TestFiles(OnlyTimeouts));
+        Assert.Empty(CheckFailures.TestFiles(new[] { " FAIL  keeps every record", "Error: Test timed out in 20000ms." }));
+    }
+
     [Fact]
     public async Task A_check_that_ran_out_of_time_and_then_failed_only_slowly_on_the_same_tip_is_the_owners()
     {
@@ -2253,6 +2306,33 @@ public partial class StewardServiceTests : IDisposable
         Assert.False(CheckFailures.OnlySlow(new[] { "Error: Test timed out in 20000ms." }, Slow));
         Assert.False(CheckFailures.OnlySlow(Array.Empty<string>(), Slow));
         Assert.False(CheckFailures.OnlySlow(OnlyTimeouts, ""));
+    }
+
+    /// <summary>vitest 5's own shape: the run list names each test with no reason, the summary names it again with one.</summary>
+    private static readonly IReadOnlyList<string> ListedThenSummed = CheckFailures.Pick(new[]
+    {
+        " \u276F src/orders.db.test.ts (14 tests | 2 failed) 95000ms",
+        "     \u00D7 AC6: no order names a customer 20022ms",
+        "     \u00D7 AC8: a cancel sends one notice 20007ms",
+        "\u23AF\u23AF\u23AF Failed Tests 2 \u23AF\u23AF\u23AF",
+        " FAIL  |db| src/orders.db.test.ts > one day off (C1) > AC6: no order names a customer",
+        "Error: Test timed out in 20000ms.",
+        "If this is a long-running test, pass a timeout value as the last argument or configure it globally with \"testTimeout\".",
+        " FAIL  |db| src/orders.db.test.ts > one day off (C1) > AC8: a cancel sends one notice",
+        "Error: Test timed out in 20000ms.",
+        " Test Files  1 failed | 300 passed (301)",
+    });
+
+    [Fact]
+    public void A_run_list_line_with_no_reason_is_slow_when_its_summary_line_says_so()
+    {
+        Assert.True(CheckFailures.OnlySlow(ListedThenSummed, Slow));
+        Assert.Equal(new[] { "src/orders.db.test.ts" }, CheckFailures.TestFiles(ListedThenSummed));
+
+        // A listed test the summary does not call slow is not only slow, and cannot be run on its own.
+        var unpaired = ListedThenSummed.Append("     \u00D7 AC9: one row per channel 312ms").ToArray();
+        Assert.False(CheckFailures.OnlySlow(unpaired, Slow));
+        Assert.Empty(CheckFailures.TestFiles(unpaired));
     }
 
     [Fact]

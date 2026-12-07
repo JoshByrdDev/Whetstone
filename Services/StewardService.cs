@@ -981,7 +981,22 @@ public partial class StewardService
 
             async Task<StewardReply?> VerdictAsync(StewardCheck c, CheckRun run)
             {
-                if (run.Ok) return null;
+                if (run.Ok)
+                {
+                    // Passed only once its slow tests ran on their own: merged, and said so on the
+                    // record, so a test that is slow on every busy merge is still seen - by its name.
+                    if (run.RanAlone is { Count: > 0 } alone)
+                    {
+                        _db.StewardEntries.Add(new StewardEntry
+                        {
+                            ProjectKey = projectKey, Kind = StewardEntryKind.Call, TicketId = t.Id,
+                            Text = $"Merge check '{c.Name}' failed only on tests that ran out of their own time under load "
+                                   + $"({string.Join(", ", alone)}); run again on their own, they passed, so the check holds.",
+                        });
+                        await _db.SaveChangesAsync(ct);
+                    }
+                    return null;
+                }
                 // The command never got as far as checking anything. That is the machine, not the ticket.
                 if (c.MachineFault.Length > 0 && Regex.IsMatch(run.Output, c.MachineFault, RegexOptions.IgnoreCase))
                     return Refuse("check-could-not-run",
@@ -1015,7 +1030,7 @@ public partial class StewardService
                     // database suite left running is a machine kept busy for every other run.
                     using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     var running = checks.ToDictionary(
-                        c => _git.RunCheckAsync(wt, c.Run, TimeSpan.FromMinutes(c.TimeoutMinutes), env, stop.Token), c => c);
+                        c => _git.RunMergeCheckAsync(wt, c, env, stop.Token), c => c);
                     StewardReply? verdict = null;
                     while (running.Count > 0 && verdict is null)
                     {
@@ -1035,7 +1050,7 @@ public partial class StewardService
                 else
                 {
                     foreach (var c in checks)
-                        if (await VerdictAsync(c, await _git.RunCheckAsync(wt, c.Run, TimeSpan.FromMinutes(c.TimeoutMinutes), env, ct)) is { } verdict)
+                        if (await VerdictAsync(c, await _git.RunMergeCheckAsync(wt, c, env, ct)) is { } verdict)
                             return verdict;
                 }
             }

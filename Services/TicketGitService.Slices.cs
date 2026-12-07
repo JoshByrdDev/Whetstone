@@ -221,7 +221,7 @@ public partial class TicketGitService
                 var env = new Dictionary<string, string> { [StewardService.BaseRefVariable] = sliceTip };
                 foreach (var c in due)
                 {
-                    var run = await RunCheckAsync(tree.Dir, c.Run, TimeSpan.FromMinutes(c.TimeoutMinutes), env, ct);
+                    var run = await this.RunMergeCheckAsync(tree.Dir, c, env, ct);
                     if (run.Ok) continue;
                     var failing = run.Failures is { Count: > 0 } f ? $" Failing: {string.Join("; ", f.Take(10))}." : "";
                     var tail = string.Join('\n', run.Output.Replace("\r", "").Split('\n').TakeLast(20)).Trim();

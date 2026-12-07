@@ -18,7 +18,15 @@ namespace Whetstone.Services;
 /// result is a busy machine's, not the ticket's, and is treated like the whole check running out of
 /// time: merged again on a later run, and the owner's only when it happens again on the same tip.
 /// A real failure beside them sends the ticket back as before (<see cref="CheckFailures.OnlySlow"/>).</param>
-public record StewardCheck(string Name, string Run, string[] WhenChanged, string MachineFault, int TimeoutMinutes, string SlowFault = "");
+/// <param name="RerunSlow">A command that runs only the test files named in
+/// <see cref="MergeCheckRuns.SlowTestsVariable"/>, as lightly as the project can (one file at a time,
+/// say). When a check fails only on tests out of their own time, the board runs this at once, in the
+/// same tree: if they pass on their own the check has passed, because nothing in it failed but the
+/// machine's load. A real failure in the re-run is the ticket's; slow again is the busy machine's, as
+/// before. Without it, a test that is slow on every busy merge put every such merge to the owner,
+/// and only a fix on the base - which no ticket of one slice can make - stopped the questions.</param>
+public record StewardCheck(string Name, string Run, string[] WhenChanged, string MachineFault, int TimeoutMinutes,
+    string SlowFault = "", string RerunSlow = "");
 
 /// <summary>
 /// Where a project keeps its slices, and how to read them (docs/slice-branches.md, section 1).
@@ -229,7 +237,8 @@ public class StewardConfig
             if (run.Length == 0) continue;
             var name = Str(c, "name");
             checks.Add(new StewardCheck(name.Length > 0 ? name : run, run, StrArray(c, "whenChanged"),
-                Pattern(c, "machineFault", ""), Int(c, "timeoutMinutes", 15, 1, 120), Pattern(c, "slowFault", "")));
+                Pattern(c, "machineFault", ""), Int(c, "timeoutMinutes", 15, 1, 120), Pattern(c, "slowFault", ""),
+                Str(c, "rerunSlow")));
         }
         return checks.ToArray();
     }
