@@ -22,7 +22,7 @@ nothing about the review track changes:
 | Filing: one open review per feature, into the Backlog, titled `Whole-feature review: <branch>`, its description listing the feature's tickets | `Services/FeatureReview.cs` (`FileAsync`) |
 | Filed by itself when the feature's last open delivery ticket merges into it | `POST /api/tickets/{id}/git/merge-feature` -> `FeatureReview.AfterMergeAsync`; the result carries `featureReviewTicketId` and the merged ticket gets a system comment |
 | Filed by hand (finished sooner, or another pass after a closed one) | `POST /api/projects/{key}/feature-review` `{ "branch": "feature/<name>" }`; the new-ticket form's peer review does the same without the ticket list |
-| What the run does differently | `review-pr` skill, "A whole-feature review": read every listed ticket and its story, judge the combined diff against the stories, look where two tickets meet, run the four cross-path checks, and in Part B drive the crossings and the unchanged path |
+| What the run does differently | `review-pr` skill, "A whole-feature review": read every listed ticket and its story, judge the combined diff against the stories, look where two tickets meet, run the five cross-path checks, and in Part B drive the crossings and the unchanged path |
 
 `ReviewTarget.TargetBranch` is left null, so the review reads against the project's base - the
 target of the pull request it runs ahead of - and on a project of several repos each repo's own.

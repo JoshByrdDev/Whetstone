@@ -730,7 +730,7 @@ public class AnalysisRunner : IAnalysisExecutor
            is the highest-value sentence in this whole document. Include the edge case, the ordering
            constraint, the invariant that is not obvious from the code.
 
-           **Run these four checks on every change before you write this section.** Each is a defect
+           **Run these five checks on every change before you write this section.** Each is a defect
            a person found at a feature's final review, after every phase had read the change on its
            own and passed it. Each that this change trips is a `risk`; each it could reach but you
            confirmed it does not is worth one clause in "How we know it works".
@@ -752,6 +752,19 @@ public class AnalysisRunner : IAnalysisExecutor
              a new case to a function the old cases also run through, read that function as the old
              case. A rule meant only for groups is written into the shared completion path, and a
              single member's completion now behaves differently.
+           - **A rule that lived in a null, or in a comment.** Where the change starts setting a
+             column or value that used to be null for some rows, or moves one from one entity to
+             another, list every query and predicate that reads it, and say for each what it did
+             with the null before the change and what it does now. A comparison against null is
+             false, so those rows were left out without anyone writing that rule down, and filling
+             the null takes the rule away without anyone deciding to. Read every comment within a
+             few lines of a changed predicate, or of one that reads the value, against the code
+             beside it: one that no longer matches is the usual tell, and a `risk` of its own. A
+             person's place in the signing order moves from their session onto each of their rows,
+             and the rows for a role required on no document now get the person's place, where
+             before they had none. The release query that holds the next place back while any
+             earlier row is unsigned had skipped those rows only because their place was null; the
+             comment above it still says they hold nothing up, and now they hold up the queue.
         8. **Where to look** - a `readingPath` block: 4-8 steps as `file:line` locations, ordered as a
            route ("start here, then here"), each with what it is and why it is the next stop.
         9. **Worth sitting with** - one `question` block. Something this change raises but does not

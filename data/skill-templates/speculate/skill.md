@@ -143,7 +143,9 @@ When your plan contains such a step:
 - **Reuse an existing copy before writing a new one.** If one is already the canonical home (a rules or policy class, a named query expression), the plan builds on it.
 - **Where the copies disagree, the plan does not pick a winner silently.** Either the ticket's acceptance criteria settle which is right - then the item that centralises it also lines the others up, read and write - or they do not, and the disagreement is a question for the owner in your hand-off, not a choice made by whichever copy was read first. Never write "the one rule" in a comment while another copy still answers differently.
 
-If the plan centralises nothing, say nothing - like 3a, this is not a box to tick on every ticket.
+**A plan that fills a null, or moves a value, makes the same claim the other way round.** Where a work item starts setting a column or value that used to be null for some rows, or moves one from one entity to another (from a session onto each of its rows, say), every query and predicate that compared against that null has been deciding something about those rows: a comparison against null is false, so they were left out, often under a comment that says why. Filling the null takes that rule away without anyone deciding to. Grep every reader of the field, name each in the hand-off comment with what it does with those rows before and after the plan, and either keep the old behaviour in a work item that says so - filtering on what the null stood for - or, where the ticket's criteria do not settle which is right, ask the owner. One change gave the rows for a role required on no document a place in the signing order where they had had none; a release query that had skipped them only because their place was null began waiting on them, under a comment that still said they held nothing up.
+
+If the plan centralises nothing, and fills or moves nothing, say nothing - like 3a, this is not a box to tick on every ticket.
 
 ### 3d. Four questions every plan answers
 

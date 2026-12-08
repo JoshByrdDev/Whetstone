@@ -265,20 +265,26 @@ public class AnalysisPromptTests
     }
 
     /// <summary>
-    /// The four checks a person found at a feature's final review, every one of them after each
-    /// phase had read the change alone and passed it. They are asked for on every analysis, map or
-    /// no map, and they sit inside section 7 as a list a markdown reader keeps as a list - four
-    /// spaces of the template's indent left on them would turn them into a code block.
+    /// The checks a person found at a feature's pull request, every one of them after each phase
+    /// had read the change alone and passed it. They are asked for on every analysis, map or no
+    /// map, and they sit inside section 7 as a list a markdown reader keeps as a list - four
+    /// spaces of the template's indent left on them would turn them into a code block. The fifth,
+    /// a rule that lived in a null, came after the first four: filling a column that a release
+    /// query had compared against null let rows it had always skipped hold up the queue, under a
+    /// comment that still said they held nothing up.
     /// </summary>
     [Fact]
-    public void Every_analysis_runs_the_four_cross_path_checks()
+    public void Every_analysis_runs_the_five_cross_path_checks()
     {
         foreach (var prompt in new[] { Prompt(Empty), Prompt(Map(new DescriptionSegmenter.Source(null, null, "- An ask"))) })
         {
+            Assert.Contains("**Run these five checks on every change", prompt);
             Assert.Contains("\n   - **A filter on one of several writes from the same set.**", prompt);
             Assert.Contains("\n   - **A composite key matched by half.**", prompt);
             Assert.Contains("\n   - **A value derived on read, read elsewhere from storage.**", prompt);
             Assert.Contains("\n   - **A feature-only rule scoped wider than the feature.**", prompt);
+            Assert.Contains("\n   - **A rule that lived in a null, or in a comment.**", prompt);
+            Assert.Contains("with the null before the change and what it does now", prompt);
             Assert.DoesNotContain("\n        - **A filter on one", prompt);
         }
     }
