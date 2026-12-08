@@ -326,6 +326,19 @@ public class CycleRun
     /// </summary>
     public string? LargestToolResultsJson { get; set; }
 
+    /// <summary>
+    /// Seconds the run spent waiting on tool calls, summed (calls side by side each counted whole),
+    /// as the worker timed them from the stream. Null for a run from before it was timed, or a
+    /// provider whose stream does not pair calls with results.
+    /// </summary>
+    public double? ToolSeconds { get; set; }
+
+    /// <summary>
+    /// Where that time went (<see cref="Services.MetricsService.ToolTimings"/>): per tool, a Bash call
+    /// by its command, and the slowest calls. What says which build or test is slow on which machine.
+    /// </summary>
+    public string? ToolTimingsJson { get; set; }
+
     /// <summary>Ticket-mutating tool calls the worker made — the crude "did this run do anything" signal.</summary>
     public int Mutations { get; set; }
 

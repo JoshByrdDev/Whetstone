@@ -125,7 +125,8 @@ public record CycleReportRequest(
     int? PeakContextTokens = null, int? ToolResultChars = null,
     List<MetricsService.ToolResultSize>? LargestToolResults = null,
     MetricsService.CycleRunDetail? Detail = null,
-    int? ContextWindowTokens = null, int? Compactions = null);
+    int? ContextWindowTokens = null, int? Compactions = null,
+    MetricsService.ToolTimings? ToolTimings = null);
 
 public static class TicketEndpoints
 {
@@ -688,7 +689,7 @@ public static class TicketEndpoints
                 req.ApiDurationSeconds, req.NumTurns, req.InputTokens, req.OutputTokens,
                 req.CacheReadTokens, req.CacheCreationTokens,
                 req.PeakContextTokens, req.ToolResultChars, req.LargestToolResults, req.Detail,
-                req.ContextWindowTokens, req.Compactions));
+                req.ContextWindowTokens, req.Compactions, req.ToolTimings));
 
             // Every recorded run is a new fact an experiment's guardrail may break on. Never fails
             // the report: the run is already stored, and the next one checks again.
@@ -791,6 +792,7 @@ public static class TicketEndpoints
                 c.InputTokens, c.OutputTokens, c.CacheReadTokens, c.CacheCreationTokens,
                 c.PeakContextTokens, c.ContextWindowTokens, c.Compactions, c.ToolResultChars,
                 LargestToolResults = MetricsService.LargestToolResultsOf(c),
+                c.Host, c.ToolSeconds, ToolTimings = MetricsService.ToolTimingsOf(c),
                 c.Mutations, Outcome = c.Outcome.ToString(), PhaseAfter = c.PhaseAfter?.ToString(),
             })));
 

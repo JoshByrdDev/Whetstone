@@ -45,7 +45,8 @@ public class MetricsService
         IReadOnlyList<ToolResultSize>? LargestToolResults = null,
         CycleRunDetail? Detail = null,
         int? ContextWindowTokens = null,
-        int? Compactions = null);
+        int? Compactions = null,
+        ToolTimings? ToolTimings = null);
 
     /// <summary>
     /// What a run knows about how it was set up and what it left behind, beyond what it spent - every
@@ -80,6 +81,27 @@ public class MetricsService
 
     /// <summary>The most paths <see cref="CycleRun.ChangedFilesJson"/> keeps.</summary>
     public const int MaxChangedFiles = 200;
+
+    /// <summary>
+    /// Where a run's time went, by tool: the seconds it waited on tool calls in all (calls that ran
+    /// side by side each counted whole), the most expensive tools - a Bash call by its command, as
+    /// <c>Bash: pnpm test</c> - and the slowest single calls. Timed by the worker from the stream,
+    /// call to result, so a worker host's runs say where their time went as the board's do.
+    /// </summary>
+    public record ToolTimings(double Seconds, int Calls, IReadOnlyList<ToolTime>? ByTool = null, IReadOnlyList<ToolCallTime>? Slowest = null);
+    public record ToolTime(string Tool, int Calls, double Seconds);
+    public record ToolCallTime(string Tool, string? Detail, double Seconds);
+
+    /// <summary>The most entries of each list a run's <see cref="CycleRun.ToolTimingsJson"/> keeps.</summary>
+    public const int MaxToolTimingEntries = 20;
+
+    /// <summary>A run's tool timings, read back. Null when none were recorded or the column will not parse.</summary>
+    public static ToolTimings? ToolTimingsOf(CycleRun run)
+    {
+        if (string.IsNullOrEmpty(run.ToolTimingsJson)) return null;
+        try { return JsonSerializer.Deserialize<ToolTimings>(run.ToolTimingsJson, Json); }
+        catch (JsonException) { return null; }
+    }
 
     /// <summary>One tool call and how much it returned. <c>Detail</c> is the call's caption from the feed.</summary>
     public record ToolResultSize(string Tool, string? Detail, int Chars, int Images = 0);
@@ -135,6 +157,13 @@ public class MetricsService
             ToolResultChars     = r.ToolResultChars,
             LargestToolResultsJson = r.LargestToolResults is { Count: > 0 } top
                 ? JsonSerializer.Serialize(top, Json) : null,
+            ToolSeconds         = r.ToolTimings is { Seconds: >= 0 } tt ? tt.Seconds : null,
+            ToolTimingsJson     = r.ToolTimings is { } timings ? JsonSerializer.Serialize(timings with
+            {
+                ByTool  = timings.ByTool?.Take(MaxToolTimingEntries).ToList(),
+                Slowest = timings.Slowest?.Take(MaxToolTimingEntries)
+                    .Select(c => c with { Detail = c.Detail is { Length: > 200 } d ? d[..200] : c.Detail }).ToList(),
+            }, Json) : null,
             Mutations           = r.Mutations,
             Outcome             = r.Outcome,
             PhaseAfter          = ticket.Phase,

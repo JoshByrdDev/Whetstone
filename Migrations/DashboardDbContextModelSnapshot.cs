@@ -415,6 +415,12 @@ namespace Whetstone.Migrations
                     b.Property<int?>("ToolResultChars")
                         .HasColumnType("INTEGER");
 
+                    b.Property<double?>("ToolSeconds")
+                        .HasColumnType("REAL");
+
+                    b.Property<string>("ToolTimingsJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Track")
                         .IsRequired()
                         .HasMaxLength(16)

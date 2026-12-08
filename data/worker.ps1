@@ -216,6 +216,7 @@ function Send-CycleReport {
         $InputTokens = $null, $OutputTokens = $null, $CacheReadTokens = $null, $CacheCreationTokens = $null,
         $PeakContextTokens = $null, $ToolResultChars = $null, $LargestToolResults = $null,
         $ContextWindowTokens = $null, $Compactions = $null,
+        $ToolTimings = $null,
         [hashtable]$Detail = $null
     )
     if (-not $DashboardUrl -or -not $TicketId) { return }
@@ -245,6 +246,7 @@ function Send-CycleReport {
         if ($null -ne $LargestToolResults)  { $payload.largestToolResults  = @($LargestToolResults) }
         if ($null -ne $ContextWindowTokens) { $payload.contextWindowTokens = $ContextWindowTokens }
         if ($null -ne $Compactions)         { $payload.compactions         = $Compactions }
+        if ($null -ne $ToolTimings)         { $payload.toolTimings         = $ToolTimings }
         # How the run was set up and what it left (New-RunDetail), the same rule again: only the
         # parts it learned. A run that ended before its agent started knows its setup and no more.
         if ($Detail) {
@@ -253,11 +255,83 @@ function Send-CycleReport {
             if ($d.Count -gt 0) { $payload.detail = $d }
         }
 
-        $body = $payload | ConvertTo-Json -Compress -Depth 4
+        $body = $payload | ConvertTo-Json -Compress -Depth 5
         Invoke-RestMethod -Uri "$DashboardUrl/api/heartbeat/cycles" -Method Post `
             -ContentType $JsonContentType -Body (ConvertTo-JsonBody $body) -TimeoutSec 5 | Out-Null
     }
     catch { Write-Log "  (metrics) cycle report failed: $($_.Exception.Message)" }
+}
+
+# What a Bash call is, for adding its time up with others like it: the program and the first word
+# it was given that is not an option - `pnpm test:db`, `git diff`, `docker compose` - after a
+# leading `cd <dir> &&` and any `NAME=value` it was prefixed with. Not the whole command, which is
+# different every time and would make every call a group of one.
+function Get-CommandKey {
+    param([string]$Command)
+    $c = "$Command".Trim()
+    while ($c -match '^cd\s+("[^"]*"|''[^'']*''|\S+)\s*(&&|;)\s*(.*)$') { $c = $Matches[3].Trim() }
+    $words = @($c -split '\s+' | Where-Object { $_ })
+    $i = 0
+    while ($i -lt $words.Count -and $words[$i] -match '^[A-Za-z_][A-Za-z0-9_]*=') { $i++ }
+    if ($i -ge $words.Count) { return '' }
+    $key = $words[$i]
+    # Only a program whose first word is a subcommand or a script gets it: `pnpm test`, `git diff`,
+    # `node scripts/x.mjs`. For anything else (rg, grep, cat) the next word is what it was asked
+    # about, which would make every call a group of its own.
+    $withSub = @('pnpm', 'npm', 'npx', 'yarn', 'bun', 'dotnet', 'docker', 'git', 'cargo', 'go', 'uv',
+                 'make', 'gradle', 'gradlew', './gradlew', 'mvn', 'gh', 'node', 'python', 'python3', 'pwsh',
+                 'turbo', 'xcodebuild', 'xcrun', 'adb', 'flutter', 'kubectl', 'eas', 'expo')
+    if ($withSub -notcontains $key.ToLowerInvariant()) {
+        if ($key.Length -gt 48) { $key = $key.Substring(0, 48) }
+        return $key
+    }
+    # A flag that names its value in the next word (`pnpm --filter web test`, `git -C dir log`).
+    $takesValue = @('--filter', '-F', '-C', '--prefix', '-w', '--workspace', '-f', '--file', '-p', '--project')
+    for ($j = $i + 1; $j -lt $words.Count; $j++) {
+        $w = $words[$j]
+        if ($w -in $takesValue) { $j++; continue }
+        if ($w.StartsWith('-')) { continue }
+        if ($w -match '^(&&|\||;|>|2>)') { break }
+        $key = "$key $w"; break
+    }
+    if ($key.Length -gt 48) { $key = $key.Substring(0, 48) }
+    return $key
+}
+
+# Where a run's time went, from its tool calls: how long each took between the agent asking for it
+# and its result coming back, as the stream showed them. Summed per tool (a Bash call by its
+# command, Get-CommandKey), the slowest calls by name, and the total. Calls that ran side by side
+# are each counted whole, so the total can pass the run's own length - it is the time spent
+# waiting on tools, not a share of the clock. $null when no call was timed.
+function Get-ToolTimings {
+    param($Results, [int]$TopTools = 12, [int]$TopCalls = 8)
+    $timed = @($Results | Where-Object { $null -ne $_.seconds })
+    if ($timed.Count -eq 0) { return $null }
+    $keyed = foreach ($r in $timed) {
+        $key = if ($r.tool -eq 'Bash' -and $r.detail) {
+            $k = Get-CommandKey -Command $r.detail
+            if ($k) { "Bash: $k" } else { 'Bash' }
+        } else { "$($r.tool)" }
+        [pscustomobject]@{ key = $key; tool = "$($r.tool)"; detail = "$($r.detail)"; seconds = [double]$r.seconds }
+    }
+    $byTool = @($keyed | Group-Object key | ForEach-Object {
+        [ordered]@{
+            tool    = $_.Name
+            calls   = $_.Count
+            seconds = [math]::Round((($_.Group | Measure-Object seconds -Sum).Sum), 1)
+        }
+    } | Sort-Object { $_.seconds } -Descending | Select-Object -First $TopTools)
+    $slowest = @($keyed | Sort-Object seconds -Descending | Select-Object -First $TopCalls | ForEach-Object {
+        $d = $_.detail
+        if ($d.Length -gt 160) { $d = $d.Substring(0, 160) }
+        [ordered]@{ tool = $_.tool; detail = $d; seconds = [math]::Round($_.seconds, 1) }
+    })
+    return [ordered]@{
+        seconds = [math]::Round((($keyed | Measure-Object seconds -Sum).Sum), 1)
+        calls   = $keyed.Count
+        byTool  = $byTool
+        slowest = $slowest
+    }
 }
 
 # The part of a cycle report that says how the run was set up and what it left behind (see
@@ -3543,7 +3617,7 @@ try {
                         $toolName = $e.ToolName
                         $toolDetail = $e.Detail
                         $runLogLines += "> Tool: $toolName $toolDetail"
-                        if ($e.Id) { $toolCalls[$e.Id] = @{ Tool = "$toolName"; Detail = "$toolDetail" } }
+                        if ($e.Id) { $toolCalls[$e.Id] = @{ Tool = "$toolName"; Detail = "$toolDetail"; At = [DateTime]::UtcNow } }
                         if ($toolName -eq 'Read' -and $e.Path -and $memoryDir) {
                             $noteKey = Get-NoteKeyFromPath -Path $e.Path -MemoryDir $memoryDir
                             if ($noteKey) { [void]$notesOpened.Add($noteKey) }
@@ -3590,6 +3664,8 @@ try {
                             detail = if ($call) { $call.Detail } else { '' }
                             chars  = [int]$e.Chars
                             images = [int]$e.Images
+                            # From the call's line to its result's: how long the agent waited on it.
+                            seconds = if ($call -and $call.At) { ([DateTime]::UtcNow - $call.At).TotalSeconds } else { $null }
                         })
                     }
                     "text" {
@@ -4182,8 +4258,12 @@ $toolResultChars    = $null
 $largestToolResults = $null
 if ($toolResults.Count -gt 0) {
     $toolResultChars    = [int](($toolResults | Measure-Object -Property chars -Sum).Sum)
-    $largestToolResults = @($toolResults | Sort-Object -Property chars, images -Descending | Select-Object -First 5)
+    $largestToolResults = @($toolResults | Sort-Object -Property chars, images -Descending | Select-Object -First 5 |
+        Select-Object tool, detail, chars, images)
 }
+# Where the run's time went, by tool (Get-ToolTimings): on a machine where builds and tests are slow,
+# this is what says which ones, without anyone having to read that machine's log.
+$toolTimings = Get-ToolTimings -Results $toolResults
 
 Send-CycleReport -TicketId $ticketId -Project $projectKey -Phase $phase -Skill $skill `
     -Resumed ([bool]$Claim.resumed) -Model $phaseModel -StartedAt $cycleStartedAt `
@@ -4193,7 +4273,7 @@ Send-CycleReport -TicketId $ticketId -Project $projectKey -Phase $phase -Skill $
     -CacheReadTokens $cacheReadTokens -CacheCreationTokens $cacheCreateTokens `
     -PeakContextTokens $peakContextTokens -ToolResultChars $toolResultChars `
     -LargestToolResults $largestToolResults -ContextWindowTokens $contextWindow -Compactions $compactions `
-    -Detail $runDetail
+    -ToolTimings $toolTimings -Detail $runDetail
 
 Write-Log ("  Cycle: {0} in {1}s ({2} turns, {3} in / {4} out tokens)" -f $outcome,
     [math]::Round($cycleTimer.Elapsed.TotalSeconds), $numTurns, $inputTokens, $outputTokens)
@@ -4204,6 +4284,12 @@ if ($null -ne $peakContextTokens) {
     foreach ($r in $largestToolResults) {
         $img = if ($r.images -gt 0) { " + $($r.images) image(s)" } else { "" }
         Write-Log ("    {0,9:N0} chars{1}  {2} {3}" -f $r.chars, $img, $r.tool, $r.detail)
+    }
+}
+if ($toolTimings) {
+    Write-Log ("  Tools: {0} calls, {1:N0}s waiting on them" -f $toolTimings.calls, $toolTimings.seconds)
+    foreach ($t in @($toolTimings.byTool | Select-Object -First 5)) {
+        Write-Log ("    {0,7:N0}s  {1,3}x  {2}" -f $t.seconds, $t.calls, $t.tool)
     }
 }
 

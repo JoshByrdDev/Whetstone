@@ -218,6 +218,46 @@ public class MetricsTests : IDisposable
     }
 
     [Fact]
+    public async Task Cycle_keeps_where_its_time_went()
+    {
+        int id;
+        await using (var ctx = NewCtx()) id = (await Seed(ctx, TicketPhase.Implementing)).Id;
+
+        var longCommand = "pnpm test:db " + new string('x', 400);
+        var many = Enumerable.Range(0, MetricsService.MaxToolTimingEntries + 5)
+            .Select(i => new MetricsService.ToolTime($"t{i}", 1, 1)).ToList();
+        await using (var ctx = NewCtx())
+            await new MetricsService(ctx).RecordCycleAsync(Report(id, TicketPhase.Implementing) with
+            {
+                ToolTimings = new(1_412.5, 96, many.Prepend(new("Bash: pnpm test:db", 6, 1_100)).ToList(),
+                    [new("Bash", longCommand, 420.2), new("Read", "src/a.ts", 0.3)]),
+            });
+
+        await using (var ctx = NewCtx())
+        {
+            var run = (await new MetricsService(ctx).RecentCyclesAsync(null, 1)).Single();
+            Assert.Equal(1_412.5, run.ToolSeconds);
+            var t = MetricsService.ToolTimingsOf(run)!;
+            Assert.Equal(96, t.Calls);
+            Assert.Equal("Bash: pnpm test:db", t.ByTool![0].Tool);
+            Assert.Equal(MetricsService.MaxToolTimingEntries, t.ByTool.Count);   // capped, not stored whole
+            Assert.Equal(420.2, t.Slowest![0].Seconds);
+            Assert.Equal(200, t.Slowest[0].Detail!.Length);                       // a long command is clipped
+        }
+    }
+
+    [Fact]
+    public async Task A_run_that_timed_no_tool_keeps_no_timings()
+    {
+        int id;
+        await using (var ctx = NewCtx()) id = (await Seed(ctx, TicketPhase.QaTesting)).Id;
+        await using var ctx2 = NewCtx();
+        var run = await new MetricsService(ctx2).RecordCycleAsync(Report(id, TicketPhase.QaTesting));
+        Assert.Null(run!.ToolSeconds);
+        Assert.Null(MetricsService.ToolTimingsOf(run));
+    }
+
+    [Fact]
     public async Task Cycle_keeps_its_window_and_compactions_and_the_drawer_reads_them_back()
     {
         int id;

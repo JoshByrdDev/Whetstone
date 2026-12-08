@@ -19,7 +19,7 @@ $JsonContentType = 'application/json'
 
 $worker = Join-Path $PSScriptRoot 'worker.ps1'
 $tree = [System.Management.Automation.Language.Parser]::ParseFile($worker, [ref]$null, [ref]$null)
-foreach ($name in @('New-RunDetail', 'Get-TextHash', 'Get-BranchChangeStats', 'Get-RunCommitRange', 'Send-CycleReport')) {
+foreach ($name in @('New-RunDetail', 'Get-TextHash', 'Get-BranchChangeStats', 'Get-RunCommitRange', 'Send-CycleReport', 'Get-CommandKey', 'Get-ToolTimings')) {
     $fn = $tree.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $false)
     if (-not $fn) { throw "$name not found in worker.ps1" }
     . ([scriptblock]::Create($fn.Extent.Text))
@@ -126,6 +126,39 @@ try {
     Send-CycleReport -TicketId '7' -Project 'alpha' -Phase 'Speculating' -Skill 'speculate' -Resumed $false -Model 'm' `
         -StartedAt (Get-Date) -DurationSeconds 1 -Mutations 0 -Outcome 'Error' -Detail $empty
     Check 'a detail with nothing in it is left out' ($null -eq ($script:posted[0].body | ConvertFrom-Json).detail) $true
+
+    Write-Host "== where the run's time went"
+    Check 'a command is grouped by program and first word' (Get-CommandKey 'pnpm test:db --run src/a.test.ts') 'pnpm test:db'
+    Check '... after a leading cd' (Get-CommandKey 'cd packages/core && pnpm vitest run x') 'pnpm vitest'
+    Check '... and env assignments' (Get-CommandKey 'CI=1 NODE_ENV=test pnpm test') 'pnpm test'
+    Check '... past a flag that names its value' (Get-CommandKey 'pnpm --filter web build') 'pnpm build'
+    Check '... and a git -C' (Get-CommandKey 'git -C /x/y diff --stat') 'git diff'
+    Check '... a bare program is itself' (Get-CommandKey 'ls') 'ls'
+    Check '... a program without subcommands is itself, not what it searched for' (Get-CommandKey 'rg -n foo src') 'rg'
+    Check '... and a pipe ends it' (Get-CommandKey 'git | head') 'git'
+    $results = @(
+        [pscustomobject]@{ tool = 'Bash'; detail = 'pnpm test:db --run a'; seconds = 120.0 }
+        [pscustomobject]@{ tool = 'Bash'; detail = 'cd x && pnpm test:db'; seconds = 60.0 }
+        [pscustomobject]@{ tool = 'Read'; detail = 'src/a.ts'; seconds = 0.2 }
+        [pscustomobject]@{ tool = 'Bash'; detail = 'git status'; seconds = 1.0 }
+        [pscustomobject]@{ tool = 'Edit'; detail = 'src/a.ts'; seconds = $null }
+    )
+    $tt = Get-ToolTimings -Results $results
+    Check 'untimed calls are left out, timed ones counted' $tt.calls 4
+    Check '... and summed' $tt.seconds 181.2
+    Check 'the costliest tool is first, Bash by its command' "$($tt.byTool[0].tool) $($tt.byTool[0].calls) $($tt.byTool[0].seconds)" 'Bash: pnpm test:db 2 180'
+    Check 'the slowest call names itself' "$($tt.slowest[0].tool) $($tt.slowest[0].detail) $($tt.slowest[0].seconds)" 'Bash pnpm test:db --run a 120'
+    Check 'no timed call, no timings' ($null -eq (Get-ToolTimings -Results @([pscustomobject]@{ tool = 'Read'; detail = ''; seconds = $null }))) $true
+    Check '... nor from nothing' ($null -eq (Get-ToolTimings -Results @())) $true
+    $script:posted = @()
+    Send-CycleReport -TicketId '7' -Project 'alpha' -Phase 'Implementing' -Skill 'implement' -Resumed $false -Model 'm' `
+        -StartedAt (Get-Date) -DurationSeconds 300 -Mutations 1 -Outcome 'Completed' -ToolTimings $tt
+    $sent = $script:posted[0].body | ConvertFrom-Json
+    Check 'the report carries them, lists intact' "$($sent.toolTimings.seconds) $(@($sent.toolTimings.byTool).Count) $($sent.toolTimings.slowest[0].tool)" '181.2 3 Bash'
+    $script:posted = @()
+    Send-CycleReport -TicketId '7' -Project 'alpha' -Phase 'Implementing' -Skill 'implement' -Resumed $false -Model 'm' `
+        -StartedAt (Get-Date) -DurationSeconds 300 -Mutations 1 -Outcome 'Completed'
+    Check 'a run that timed nothing sends none' ($null -eq ($script:posted[0].body | ConvertFrom-Json).toolTimings) $true
 
     Write-Host "== the run's own commits"
     $own = New-Repo 'own'
