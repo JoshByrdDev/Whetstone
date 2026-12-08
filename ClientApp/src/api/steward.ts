@@ -320,6 +320,20 @@ export const setStewardUnitReleased = (project: string, unit: number, released: 
     method: 'PUT', headers: jsonHeaders, body: JSON.stringify({ released, promote }),
   }).then(json<{ answer: string }>);
 
+/** A slice's release the board is making, or what it answered lately (`SliceReleases`). */
+export interface SliceReleaseStatus {
+  unit: number;
+  startedAt: string;
+  running: boolean;
+  finishedAt?: string | null;
+  answer?: string | null;
+  why?: string | null;
+}
+
+/** The project's releases still going, and those that finished in the last half hour. */
+export const getSliceReleases = (project: string) =>
+  fetch(`/api/steward/plan/releasing?${q(project)}`).then(json<SliceReleaseStatus[]>);
+
 /**
  * Abandon a slice unreleased. When slices are built on it, the first answer is the question:
  * `children`, naming them; ask again with `recut` (each onto the base) or `abandon` (each too).

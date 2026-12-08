@@ -93,6 +93,7 @@ builder.Services.AddSingleton<HeartbeatManager>();
 builder.Services.AddSingleton<BoardRestart>();
 // A steward run its owner asks for from the Steward page: wakes the heartbeat, or starts one itself.
 builder.Services.AddSingleton<StewardRunner>();
+builder.Services.AddSingleton<SliceReleases>();
 // Notices the dashboard raises itself. Goes through the heartbeat's own notifier script.
 builder.Services.AddSingleton<NotificationSender>();
 // Which agent CLI the one-shot runs below shell out to, and how. Reads the provider off global

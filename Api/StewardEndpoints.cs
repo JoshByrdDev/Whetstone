@@ -234,11 +234,24 @@ public static class StewardEndpoints
 
         // Say a unit's work has been released, or take that back.
         app.MapPut("/api/steward/plan/units/{unit:int}/released", async (int unit, string? project, StewardUnitReleased body,
-            StewardService steward, CancellationToken ct) =>
+            StewardService steward, SliceReleases releases, CancellationToken ct) =>
         {
-            var r = await steward.OwnerReleasesUnitAsync(project ?? "", unit, body.Released ?? true, body.Promote, ct);
+            // A release runs on its own, not on this request: a tab closed mid-check must not kill
+            // the check, and a page that comes back asks after it below (SliceReleases).
+            StewardReply r;
+            if (body.Released ?? true)
+            {
+                try { r = await releases.ReleaseAsync(project ?? "", unit, body.Promote, wait: ct); }
+                catch (OperationCanceledException) { return Results.Empty; }
+            }
+            else r = await steward.OwnerReleasesUnitAsync(project ?? "", unit, false, body.Promote, ct);
             return r.Answer is "released" or "recorded" ? Results.Ok(r) : Results.BadRequest(r);
         });
+
+        // The project's slice releases still going, and what those that finished lately answered:
+        // a page left mid-release shows it is still going when it comes back.
+        app.MapGet("/api/steward/plan/releasing", (string? project, SliceReleases releases) =>
+            Results.Ok(releases.For(project ?? "")));
 
         // Abandon a slice unreleased; children says what becomes of the slices built on it. No tool behind it.
         app.MapPost("/api/steward/plan/units/{unit:int}/abandon", async (int unit, string? project, StewardUnitAbandoned body,

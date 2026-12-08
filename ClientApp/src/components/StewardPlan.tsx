@@ -11,7 +11,8 @@ import {
 } from './stewardSlice';
 import type { Standing } from './stewardSlice';
 import { useNarrow } from '../hooks/useNarrow';
-import { abandonStewardUnit, agreeStewardUnit, buildStewardUnitOn, setStewardUnitReleased } from '../api/steward';
+import { abandonStewardUnit, agreeStewardUnit, buildStewardUnitOn, getSliceReleases, setStewardUnitReleased } from '../api/steward';
+import type { SliceReleaseStatus } from '../api/steward';
 import { openOwnerTodo } from '../api/ownerTodos';
 import type {
   StewardMode, StewardPlanOutcome, StewardPlanUnitView, StewardPlanView, StewardQuestion, StewardRegister, StewardStatus, UnitStage,
@@ -476,6 +477,11 @@ function Yours({ project, unit, onChanged, onNotes, onReport, out }: {
     finally { setBusy(false); }
   };
 
+  // A release runs on the board, not in this page: leave and come back, and it is still going.
+  const away = useSliceRelease(project, unit.unit, unit.stage === 'built' && !!unit.sliceBranch, onChanged);
+  const releasing = (busy && sure) || away.running;
+  useEffect(() => { if (away.refused) setFailed(away.refused); }, [away.refused]);
+
   // A release brings the slice up to the base, runs the merge checks, then merges - and refuses if the
   // base moved in between. On a project where finished tickets merge into that base, every run still
   // going is a chance of that, so the are-you-sure says so and offers the pending stop.
@@ -654,7 +660,7 @@ function Yours({ project, unit, onChanged, onNotes, onReport, out }: {
         <div className="flex items-center gap-2 flex-wrap" style={{ marginTop: 8 }}>
           {onReport && <GhostButton onClick={onReport} title="One Classroom report on the whole slice">Read the report first</GhostButton>}
           {seeNotes}
-          {r.outstanding === 0 && (sure
+          {r.outstanding === 0 && (sure && !away.running
             ? (
               <>
                 <GhostButton tone="go" disabled={busy} onClick={() => run(() => setStewardUnitReleased(project, unit.unit, true, ticked))}>
@@ -663,8 +669,9 @@ function Yours({ project, unit, onChanged, onNotes, onReport, out }: {
                 <GhostButton disabled={busy} onClick={() => setSure(false)}>Not yet</GhostButton>
               </>
             )
-            : <GhostButton tone="go" onClick={() => setSure(true)}>Release it</GhostButton>)}
+            : !releasing && <GhostButton tone="go" onClick={() => setSure(true)}>Release it</GhostButton>)}
         </div>
+        {releasing && <Releasing since={away.startedAt} />}
         {r.outstanding === 0 && sure && busyWarning}
       </>
     ));
@@ -907,5 +914,57 @@ function Sentence({ text, known, onDecision }: { text: string; known?: Set<numbe
         return p;
       })}
     </>
+  );
+}
+
+/**
+ * Asks the board after a slice's release: on opening, and every few seconds while one is going.
+ * When one this page did not see finish ends, the page is refreshed, and a refusal is handed back.
+ */
+function useSliceRelease(project: string, unit: number, releasable: boolean, onChanged: () => Promise<void>) {
+  const [mine, setMine] = useState<SliceReleaseStatus | null>(null);
+  const changed = useRef(onChanged);
+  changed.current = onChanged;
+  useEffect(() => {
+    if (!releasable) return;
+    let stop = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let wasRunning = false;
+    const look = async () => {
+      let next: SliceReleaseStatus | null = null;
+      try { next = (await getSliceReleases(project)).find(r => r.unit === unit) ?? null; }
+      catch { /* the board is restarting: ask again */ }
+      if (stop) return;
+      setMine(next);
+      if (wasRunning && next && !next.running) await changed.current();
+      wasRunning = !!next?.running;
+      timer = setTimeout(look, wasRunning ? 3000 : 15000);
+    };
+    void look();
+    return () => { stop = true; clearTimeout(timer); };
+  }, [project, unit, releasable]);
+  return {
+    running: !!mine?.running,
+    startedAt: mine?.running ? mine.startedAt : null,
+    refused: mine && !mine.running && mine.answer && mine.answer !== 'released' ? (mine.why ?? mine.answer) : null,
+  };
+}
+
+/** The release under way: a spinner and how long it has been going, ticking without a fetch. */
+function Releasing({ since }: { since: string | null }) {
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick(n => n + 1), 1000); return () => clearInterval(t); }, []);
+  const secs = since ? Math.max(0, Math.round((Date.now() - new Date(since).getTime()) / 1000)) : null;
+  return (
+    <div className="flex items-center gap-2" style={{ marginTop: 8, font: `400 12px ${BODY}`, color: 'var(--w-t300)' }}>
+      <svg className="w-3.5 h-3.5 animate-spin flex-none" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+      </svg>
+      <span role="status">
+        Releasing: bringing the slice up to the base, running the merge checks, then merging
+        {secs != null ? ` (${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, '0')}s)` : ''}. It carries on if you leave this page.
+      </span>
+    </div>
   );
 }
