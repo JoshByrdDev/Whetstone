@@ -9,6 +9,8 @@
   "offHoursEnd": "06:30",
   "heartbeatMaxAttempts": 3,
   "heartbeatWorkerTimeoutMinutes": 120,
+  "claimAffinityMinutes": 15,
+  "claimDeferSliceOverlap": true,
   "heartbeatWorkerStallMinutes": 30,
   "heartbeatWorkers": 3,
   "worktreeRetentionDays": 2,

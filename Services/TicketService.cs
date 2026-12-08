@@ -303,7 +303,8 @@ public class TicketService
         IReadOnlyCollection<string>? skillFilter = null,
         ClaimTrace? trace = null,
         Func<Ticket, string, Task<bool>>? resourceNeeded = null,
-        Func<IEnumerable<string>, MachineDevice?>? deviceLacking = null)
+        Func<IEnumerable<string>, MachineDevice?>? deviceLacking = null,
+        ClaimPreferences? prefer = null)
     {
         if (maxAttempts < 1) maxAttempts = 1;
 
@@ -352,9 +353,18 @@ public class TicketService
             ? new HashSet<int>()
             : await _dependencies.WaitedOnTicketIdsAsync(workable);
 
+        // What this machine should take last (ClaimPreferences): a ticket another machine already
+        // has a worktree for, while it is fresh, and a slice ticket whose plan collides with an
+        // unmerged sibling's files. An order, not a filter - either is still taken when nothing
+        // else is workable - and below priority and blockers, which still win.
+        var last = prefer is null
+            ? new Dictionary<int, string>()
+            : await ClaimPreferenceLoader.LastAsync(_db, workable, prefer);
+
         var candidates = workable
             .OrderByDescending(t => t.Priority)
             .ThenByDescending(t => waitedOn.Contains(t.Id))
+            .ThenBy(t => last.ContainsKey(t.Id))
             .ThenByDescending(t => PhaseMachine.ProgressRank(t.Phase))
             .ThenBy(t => t.Track)
             .ThenBy(t => t.UpdatedAt)

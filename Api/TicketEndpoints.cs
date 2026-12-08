@@ -487,8 +487,16 @@ public static class TicketEndpoints
             // The devices the machine claiming has: a worker host's from its check-in, this one's
             // worked out here. A run needing one it lacks is passed over for a machine that has it.
             var devicesHere = resourceHost is null ? boardDevices.Has() : hosts.DevicesOf(resourceHost);
+            // What this machine takes last (ClaimPreferences): another machine's fresh ticket, and a
+            // slice ticket whose plan collides with an unmerged sibling. Read every claim, like the
+            // rest of this config, so turning either off needs no restart.
+            var affinityMinutes = global.TryGetValue("claimAffinityMinutes", out var am) && am.ValueKind == JsonValueKind.Number
+                ? Math.Max(0, am.GetDouble()) : ClaimAffinity.DefaultGrace.TotalMinutes;
+            var deferOverlap = !(global.TryGetValue("claimDeferSliceOverlap", out var dso) && dso.ValueKind == JsonValueKind.False);
+            var prefer = new ClaimPreferences(resourceHost ?? WorkerHostSettings.Board,
+                TimeSpan.FromMinutes(affinityMinutes), deferOverlap, DateTime.UtcNow);
             var result = await svc.ClaimNextAsync(filter, SkillExists, maxAttempts, ResourcesFor, leaseTtl, priorityFilter, skillFilter, trace,
-                resourcePaths.NeededAsync, keys => MachineDevices.Lacking(keys, devicesHere));
+                resourcePaths.NeededAsync, keys => MachineDevices.Lacking(keys, devicesHere), prefer);
             capacity.RecordClaim(req?.Host, result is not null, trace);
             foreach (var (ticketId, device) in trace.DeviceTickets) deviceWaits.Note(ticketId, device);
             if (result is not null) deviceWaits.Clear(result.Ticket.Id);
