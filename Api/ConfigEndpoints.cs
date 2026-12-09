@@ -686,6 +686,8 @@ public static class ConfigEndpoints
             bugFilingTracks = typed.BugFilingTracks.Select(t => t.ToString()).ToArray(),
             // "always" or "onDemand": whether a walkthrough is voiced as it is written (ProjectConfig.Narration).
             narration = typed.Narration,
+            // Whether each ticket analysis writes its walkthrough deck as it finishes (ProjectConfig.AutoWalkthroughs).
+            autoWalkthroughs = typed.AutoWalkthroughs,
             // Every track that exists, so the form can render a checkbox for one this project does
             // not have on. Served rather than hard-coded in the client for the same reason the agent
             // provider catalogue is: the two halves of the app must not be able to disagree.
@@ -829,6 +831,8 @@ public static class ConfigEndpoints
         if (req.MergeIntoFeatureBranches is not null) defaults["mergeIntoFeatureBranches"] = req.MergeIntoFeatureBranches.Value;
         // When walkthroughs are voiced - the team's choice, so committed. Normalised on the way in.
         if (req.Narration is not null) defaults["narration"] = NarrationModes.Normalize(req.Narration);
+        // Whether ticket analyses write their walkthroughs unasked - the team's choice too.
+        if (req.AutoWalkthroughs is not null) defaults["autoWalkthroughs"] = req.AutoWalkthroughs.Value;
 
         // Local, gitignored — paths + secrets. Preserve any extra keys (assignedMarker, custom fields).
         var local = LoadObject(paths.ProjectConfig(key));
@@ -1054,6 +1058,8 @@ public record ProjectUpsertRequest(
     string? BranchNameStyle = null,
     // "always" or "onDemand": when a Classroom walkthrough is voiced. Null leaves it alone.
     string? Narration = null,
+    // Whether each ticket analysis writes its walkthrough deck as it finishes. Null leaves it alone.
+    bool? AutoWalkthroughs = null,
     // File a run's bug about the project's base into the Backlog. Null leaves it alone.
     bool? BaseBugsToBacklog = null,
     // TicketTrack names whose runs may file a bug as a ticket; [] is none. Null leaves it alone.

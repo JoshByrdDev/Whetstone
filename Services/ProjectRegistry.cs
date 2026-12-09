@@ -479,6 +479,17 @@ public class ProjectConfig
     public bool NarrateAlways => Narration == NarrationModes.Always;
 
     /// <summary>
+    /// Whether every ticket analysis writes its walkthrough deck as it finishes, in the same slot.
+    /// On by default. Off, an analysis is written and its findings reach the refinement gate as
+    /// before, and the deck is written only when someone presses "write a walkthrough" in the
+    /// Classroom - for a project whose tickets only agents read, where a deck nobody plays is an
+    /// Opus run for nothing. A unit report's walkthrough is not affected: that is the read a person
+    /// still makes. Committed in <c>project.defaults.json</c> as <c>autoWalkthroughs</c>, beside
+    /// <see cref="Narration"/>, and only an explicit <c>false</c> turns it off.
+    /// </summary>
+    public bool AutoWalkthroughs { get; init; } = true;
+
+    /// <summary>
     /// Environment variables this project's workers run with, set by <c>worker.ps1</c> before the
     /// agent starts. For what a project's own tooling reads and the platform has no word for - a
     /// build cache several worktrees on one machine can share, a test runner's thread count. A
@@ -814,6 +825,7 @@ public class ProjectRegistry
             ParallelStacks = cfg.TryGetValue("parallelStacks", out var ps) && ps.ValueKind == JsonValueKind.True,
             Narration = NarrationModes.Normalize(
                 cfg.TryGetValue("narration", out var nar) && nar.ValueKind == JsonValueKind.String ? nar.GetString() : null),
+            AutoWalkthroughs = !(cfg.TryGetValue("autoWalkthroughs", out var aw) && aw.ValueKind == JsonValueKind.False),
             WorkerEnv = GetStrMap(cfg, "workerEnv"),
             StackPorts = StackPortsConfig.From(cfg),
             PhaseResources = GetStrArrayMap(cfg, "phaseResources"),

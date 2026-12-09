@@ -91,6 +91,21 @@ public class NarrationTests : IDisposable
         Assert.Equal(read == "always", cfg.NarrateAlways);
     }
 
+    [Fact]
+    public void A_project_that_does_not_say_writes_a_walkthrough_for_every_analysis()
+    {
+        Assert.True(Config("""{ "displayName": "Alpha" }""").AutoWalkthroughs);
+    }
+
+    [Theory]
+    [InlineData("false", false)]
+    [InlineData("true", true)]
+    [InlineData("\"no\"", true)]
+    public void Only_an_explicit_false_stops_automatic_walkthroughs(string written, bool read)
+    {
+        Assert.Equal(read, Config($$"""{ "autoWalkthroughs": {{written}} }""").AutoWalkthroughs);
+    }
+
     // ---- writing a deck -------------------------------------------------------------------------
 
     [Fact]

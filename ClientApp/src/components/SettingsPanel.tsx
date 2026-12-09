@@ -343,6 +343,7 @@ interface ProjectDetail {
   bugFilingTracks?: Track[];
   /** When a Classroom walkthrough is voiced: as it is written, or when someone presses Generate. */
   narration?: 'always' | 'onDemand';
+  autoWalkthroughs?: boolean;
   projectPath: string;
   baseBranch: string;
   branchPrefix: string;
@@ -1563,6 +1564,7 @@ function ProjectCard({ project, onChanged }: { project: ProjectDetail; onChanged
           baseBugsToBacklog: p.baseBugsToBacklog ?? false,
           bugFilingTracks: p.bugFilingTracks ?? p.allTracks,
           narration: p.narration ?? 'onDemand',
+          autoWalkthroughs: p.autoWalkthroughs ?? true,
           baseBranch: p.baseBranch, branchPrefix: p.branchPrefix, branchNameStyle: p.branchNameStyle ?? 'key',
           worktreeRoot: p.worktreeRoot ?? '', worktreeSetup: p.worktreeSetup ?? [], worktreeCopyFiles: p.worktreeCopyFiles ?? [],
           tracker: p.tracker, qaApiPort: p.qaApiPort, qaWebPort: p.qaWebPort, qaLogin: p.qaLogin,
@@ -1738,11 +1740,19 @@ function ProjectCard({ project, onChanged }: { project: ProjectDetail; onChanged
               Classroom <span className="text-gray-600 normal-case font-normal">(walkthroughs)</span>
             </h4>
             <CheckField
-              label="Voice every walkthrough as it is written"
-              description="Off: a walkthrough is written with captions only, and its voice-over is generated when someone presses Generate in the Classroom - most are never played, and each voiced one costs minutes of CPU and megabytes of clips. On: every walkthrough is voiced as soon as it is written."
-              checked={p.narration === 'always'}
-              onChange={v => update({ narration: v ? 'always' : 'onDemand' })}
+              label="Write a walkthrough for every ticket analysis"
+              description="On: each ticket's Classroom analysis writes its walkthrough as soon as the analysis finishes. Off: the analysis is written and its findings still reach refinement, but the walkthrough is written only when someone presses 'write a walkthrough' in the Classroom - for a project whose tickets only agents read, where an unplayed walkthrough is a model run for nothing. Slice reports still write theirs."
+              checked={p.autoWalkthroughs ?? true}
+              onChange={v => update({ autoWalkthroughs: v })}
             />
+            <div className="mt-3">
+              <CheckField
+                label="Voice every walkthrough as it is written"
+                description="Off: a walkthrough is written with captions only, and its voice-over is generated when someone presses Generate in the Classroom - most are never played, and each voiced one costs minutes of CPU and megabytes of clips. On: every walkthrough is voiced as soon as it is written."
+                checked={p.narration === 'always'}
+                onChange={v => update({ narration: v ? 'always' : 'onDemand' })}
+              />
+            </div>
           </div>
 
           <div>

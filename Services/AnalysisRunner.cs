@@ -173,10 +173,11 @@ public class AnalysisRunner : IAnalysisExecutor
 
         var (analysisId, error) = await ExecuteAsync(ticket, lens, readDir, pin, prompt, reqs, progress, ct);
 
-        // Every analysis gets its walkthrough, in the same slot, before the slot is given back. The
+        // Every analysis gets its walkthrough, in the same slot, before the slot is given back -
+        // unless its project writes them only on request (ProjectConfig.AutoWalkthroughs). The
         // analysis is already saved: GenerateAsync records its own failure on its own row and never
         // turns into this run's error.
-        if (analysisId is int id) await _walkthroughs.GenerateAsync(id, progress, ct);
+        if (analysisId is int id && cfg.AutoWalkthroughs) await _walkthroughs.GenerateAsync(id, progress, ct);
         return (analysisId, error);
     }
 
