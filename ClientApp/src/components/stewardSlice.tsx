@@ -169,17 +169,16 @@ export function Strip({ unit, standing, mini, compact, focus, onPick }: {
   }
   if (compact) {
     return (
-      <div className="flex flex-wrap" style={{ gap: '3px 5px', marginTop: 3 }}>
+      <div className="flex flex-wrap" style={{ gap: '1px 3px', marginTop: 2 }}>
         {groups.map(g => (
-          <span key={g.heading} className="flex flex-wrap" style={{ gap: 2 }}>
+          <span key={g.heading} className="flex flex-wrap" style={{ gap: 1 }}>
             {g.outcomes.map(o => {
               const l = lookOf(o);
               const why = standing?.get(o.outcome)?.why;
               return (
                 <span key={o.outcome} title={`${o.outcome} ${LOOK[l].word}${why ? ` - ${why}` : ''}`}
                   style={{
-                    width: 9, height: 9, background: cellFill(l, false),
-                    border: `1px solid ${l === 'todo' ? 'rgb(var(--w-line-rgb) / .22)' : fade(LOOK[l].c, 70)}`,
+                    width: 5, height: 5, background: cellFill(l, true),
                   }} />
               );
             })}
