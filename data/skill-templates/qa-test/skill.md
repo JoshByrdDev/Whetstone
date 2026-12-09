@@ -251,6 +251,13 @@ Work the items **one at a time**, and take each one all the way round this loop 
 
 **A bare `"Passed"` means you exercised this item against the branch as it stands now.** That is the claim, and everything downstream reads it that way.
 
+**These are not a pass**, and each has been recorded as one:
+
+- **The environment could not show it.** A third-party widget that will not load in the emulator, a device this machine lacks, a server that will not start. That is an undriven path, not an undrivable one: `Blocked`, with what stopped you. `passedByInspection` below is for a path no setup could reach - including one this skill names as never available on this machine - never for a tool that failed today.
+- **Something you saw is not explained yet.** A count that is off, a rule missing from a list, a value from somewhere you cannot name. Find out before you record anything on that item: it is the branch (`Failed`, observed against expected) or it is not, and the note says why not. A pass recorded while the investigation is still open is a guess.
+- **The item expects something the code never produces.** The page it names does not draw that case at all, so the item or the build is wrong - and which one is the owner's to say. `Blocked` with the question; not a pass on a neighbouring page you judged equivalent.
+- **Someone else's run.** The implementation run's test result, a pass from before the last merge or rebase. An item that is a test is run by you, here, on this build; an earlier result is that run's, and keeping it is a carry-over (B3c) or nothing.
+
 **An item with a `persona` also says who you were.** Its pass needs `drivenAs`: the login, and what makes it that persona - its organization, its roles, its own session or record. If the user you drove it as was a stand-in (B3a), it is not a pass, and `set_qa_status` refuses it with `standIn: true`: record the item `Blocked`, with a note naming the persona and what is missing to be it. If you could not make that user, the ticket cannot leave QA with the item unverified - `Blocked`, asking the owner for what you need.
 
 Some items genuinely cannot be driven - an import path nothing in the diff reaches, a guard settled by the query plan, a code path with no UI in front of it. For those, pass `passedByInspection: true` **with a note saying what you read and why the app could not be driven**. It is a real outcome and it does not block the hand-off; it is recorded and displayed separately because it is a weaker claim than an executed test, and the human signing this ticket off is entitled to know which of the two they are looking at. The note is required - a pass by inspection with no reasoning is refused.

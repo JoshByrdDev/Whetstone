@@ -1606,6 +1606,78 @@ function Update-BranchFromBase {
             ok = $true; behind = $behind; rebased = $true; branch = $branch; base = $baseRef
             sha = (git rev-parse --short HEAD 2>$null)
             resolved = @($settled | Select-Object -Unique); resolverSaid = @($said | Where-Object { $_ })
+            mergeBase = $mergeBase
+        }
+    }
+    finally { Pop-Location }
+}
+
+# After the refine hand-off rebase moved a branch: the project's short check (its steward.syncChecks,
+# on the claim as project.rebaseChecks - a typecheck, not the suite), run in the worktree. A rebase
+# git calls clean can still break the build - the base renamed something this ticket calls - and
+# without this the first thing to notice was the steward's merge check, after a review had been
+# spent on a branch that does not compile. The worktree's setup runs first, because the base may
+# have brought new dependencies, and a check failing on a missing package proves nothing about the
+# ticket. The tree was clean going in (the rebase requires it), so whatever the check leaves behind
+# is its own and is removed. A check with whenChanged runs only when this ticket's diff or what the
+# base brought in touches one of its paths, as the steward's do.
+# Returns $null when there is nothing to run, else @{ ok; ran; failed = the check's name; fault =
+# why nothing was proved either way; tail = its last lines }.
+function Invoke-RebaseRecheck {
+    param([string]$WorkDir, $Checks, [string[]]$Setup, [string]$BaseRef, [string]$MergeBase)
+    $ErrorActionPreference = 'Continue'
+    $all = @($Checks | Where-Object { $_ -and "$($_.run)".Trim() })
+    if ($all.Count -eq 0) { return $null }
+
+    Push-Location $WorkDir
+    try {
+        $touched = $null
+        $due = @()
+        foreach ($c in $all) {
+            $paths = @($c.whenChanged | Where-Object { $_ })
+            if ($paths.Count -eq 0) { $due += $c; continue }
+            if ($null -eq $touched) {
+                $touched = @(git diff --name-only "$BaseRef...HEAD" 2>$null) +
+                           @(if ($MergeBase) { git diff --name-only $MergeBase $BaseRef 2>$null })
+            }
+            $hit = $false
+            foreach ($w in $paths) {
+                $p = "$w".Replace('\', '/')
+                if (@($touched | Where-Object { "$_".StartsWith($p, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) { $hit = $true; break }
+            }
+            if ($hit) { $due += $c }
+        }
+        if ($due.Count -eq 0) { return $null }
+
+        try {
+            $setupProblem = Initialize-Worktree -Path $WorkDir -RepoDir $WorkDir -CopyFiles @() -Setup @($Setup | Where-Object { $_ })
+            if ($setupProblem) { return @{ ok = $false; fault = "the worktree's setup did not finish on the rebased branch: $setupProblem"; tail = '' } }
+
+            foreach ($c in $due) {
+                $minutes = if ($c.timeoutMinutes) { [double]$c.timeoutMinutes } else { 15 }
+                Write-Log "    re-check after the rebase: $($c.name)"
+                $saved = $env:WHETSTONE_BASE_REF
+                $env:WHETSTONE_BASE_REF = $BaseRef
+                try { $run = Invoke-SetupCommand -Command "$($c.run)" -WorkDir $WorkDir -TimeoutMinutes $minutes }
+                finally { $env:WHETSTONE_BASE_REF = $saved }
+                $tail = Format-OutputTail -Lines $run.output -Count 20
+                if ($run.timedOut) { return @{ ok = $false; fault = "'$($c.name)' did not finish in $minutes minutes"; tail = $tail } }
+                if ($run.code -ne 0) {
+                    $fault = "$($c.machineFault)"
+                    if ($fault -and (($run.output -join "`n") -match $fault)) {
+                        return @{ ok = $false; fault = "'$($c.name)' did not get as far as checking anything, which is the machine's to fix"; tail = $tail }
+                    }
+                    return @{ ok = $false; failed = "$($c.name)"; tail = $tail }
+                }
+            }
+            return @{ ok = $true; ran = @($due | ForEach-Object { "$($_.name)" }) }
+        }
+        finally {
+            if (git status --porcelain 2>$null) {
+                Write-Log "    the re-check left files behind - removing them (the tree was clean before it ran)"
+                git checkout -- . *> $null
+                git clean -fdq -- . *> $null
+            }
         }
     }
     finally { Pop-Location }
@@ -4061,7 +4133,41 @@ function Invoke-HandOffNets {
                 $how = if (@($rebase.resolved).Count -gt 0) {
                     "It conflicted only in $(@($rebase.resolved) -join ', '), which the project's rebase resolver settled: $(@($rebase.resolverSaid) -join ' ')"
                 } else { "It replayed cleanly." }
-                Send-TicketComment -TicketId $ticketId -Body "${in}This branch was $($rebase.behind) commit(s) behind $baseName, so the heartbeat rebased it before hand-off. $how The branch is now $($rebase.sha), sitting directly on top of the current base. What you review is what would merge."
+                $rebaseSaid = "${in}This branch was $($rebase.behind) commit(s) behind $baseName, so the heartbeat rebased it before hand-off. $how The branch is now $($rebase.sha), sitting directly on top of the current base."
+                # A replay git calls clean still has to build (Invoke-RebaseRecheck). One repo only:
+                # a project's checks are written for its one tree, and a workspace of several has none here.
+                $recheck = if (-not $Member) {
+                    Invoke-RebaseRecheck -WorkDir $workDir -Checks @($Claim.project.rebaseChecks) -Setup @($Claim.project.worktreeSetup) `
+                        -BaseRef $baseName -MergeBase "$($rebase.mergeBase)"
+                } else { $null }
+                if (-not $recheck) {
+                    Send-TicketComment -TicketId $ticketId -Body "$rebaseSaid What you review is what would merge."
+                }
+                elseif ($recheck.ok) {
+                    Write-Log "  ${in}Re-checked after the rebase: $(@($recheck.ran) -join ', ') passed."
+                    Send-TicketComment -TicketId $ticketId -Body "$rebaseSaid $(@($recheck.ran) -join ', ') passed on the rebased branch. What you review is what would merge."
+                }
+                elseif ($recheck.fault) {
+                    Write-Log "  ${in}Could not re-check after the rebase: $($recheck.fault)."
+                    Send-TicketComment -TicketId $ticketId -Body "$rebaseSaid It could not be re-checked there, so nothing is proved either way: $($recheck.fault). The merge's own checks run on it before it merges.$($recheck.tail)"
+                }
+                else {
+                    # The base moved under this ticket and the two no longer build together. Like a
+                    # conflict, it is found while there is still a phase that can fix it.
+                    $current = Get-TicketPhase -TicketId $ticketId
+                    $fails = "'$($recheck.failed)' fails on the rebased branch: something the base brought in no longer fits this ticket's change, though git replayed it cleanly."
+                    if ($current -eq 'NeedsReview') {
+                        Write-Log "  ${in}'$($recheck.failed)' fails after the rebase - sending back to implementation."
+                        Send-TicketComment -TicketId $ticketId -Body "$rebaseSaid $fails It is going back for another implementation pass rather than to review; the branch stays rebased, so fix it on top of the current base.$($recheck.tail)"
+                        Set-TicketPhase -TicketId $ticketId -Phase "NeedsImplementation" `
+                            -Reason "'$($recheck.failed)' fails after rebasing onto $baseName." | Out-Null
+                        $script:handOffSentBack = $true
+                    }
+                    else {
+                        Write-Log "  ${in}'$($recheck.failed)' fails after the rebase; ticket is already in $current - leaving it there."
+                        Send-TicketComment -TicketId $ticketId -Body "$rebaseSaid $fails Refinement had already sent this ticket on to $current, so it stays there; this is one more thing for that pass.$($recheck.tail)"
+                    }
+                }
             }
             elseif ($rebase.ok) {
                 Write-Log "  ${in}Branch is already up to date with $baseName."

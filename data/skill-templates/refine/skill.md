@@ -208,6 +208,8 @@ Never hand such a question to the reviewer in a comment or the hand-off instead.
 
 This is the one place refinement reads code to verify rather than to explain, and it is scoped to the finding: the lines it points at and what they depend on, not the feature. Nothing else in **What refinement is NOT** moves - no app, no database, no fix of your own. `set_phase` to NeedsReview is refused while any finding is unruled, ruled Defect, or ruled OwnerDecides. No `independentReview`, or one with no findings, means there is nothing to do here.
 
+**Only `independentReview`'s findings are yours to rule on.** A finding from an earlier analysis - an id you met in an older comment or ruling - was about a build that is gone: `rule_on_finding` refuses it, and it does not hold the hand-off, so leaving it is not a gap. If what it said still looks true of this build, it is a finding of your own: check it and route it as above - a defect to NeedsImplementation, a question that is the owner's to `Blocked` - quoting the old one.
+
 ### 4. Re-check the history before you hand off - THE EXIT GATE
 
 Step 2 ran near the start of this phase, and everything since then could have undone it. Run this again now, immediately before `set_phase`, every time - including when step 2 found only one commit and you thought you were done with history:

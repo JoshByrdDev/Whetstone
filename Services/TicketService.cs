@@ -1858,6 +1858,7 @@ public class TicketService
             return (null, $"Ticket {ticketId} has no finding {findingId}. Use an id from get_ticket's independentReview.");
         if (f.AnalysisId != t.GateAnalysisId)
             return (null, $"Finding {findingId} belongs to an earlier analysis, not the one this pass was handed. "
+                        + "It does not hold this hand-off, so leave it; if what it says still holds on this build, route it as a finding of your own. "
                         + "Rule on the findings listed in get_ticket's independentReview.");
         if (string.IsNullOrWhiteSpace(note))
             return (null, "Say why. A ruling with no reason is a vote, and the reviewer cannot weigh a vote.");

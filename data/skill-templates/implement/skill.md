@@ -53,7 +53,7 @@ Most tickets are never one, and this section does not apply to them. When your p
 
 ## Ticket state - use the `tickets` MCP tools
 
-- `get_ticket` to read the ticket and its `workItems`. Items with `done: false` are what you implement; `done: true` are already complete - skip them.
+- `get_ticket` to read the ticket and its `workItems`. Items with `done: false` are what you implement; `done: true` are already complete - skip them, once you have seen that they are. A tick says the item's change is committed on this branch, and a run that ticked before committing and then lost its tree leaves ticks with nothing behind them: so before you skip, `git log --oneline <base-ref>..HEAD` (in each repo of the workspace) and look for each ticked item's change in `git diff <base-ref>...HEAD`. An item whose change is not there - and above all ticked items on a branch with no commits of its own - is reopened with `start_work_item` and built, with a comment naming each one you reopened. An item that never changes code (a runbook comment, a check that only reads) is judged by what it left: the comment, the note.
 - **Read the attachments.** `get_ticket` returns `attachments` - the linked issue's attachments already downloaded to this machine, each with a `localPath` you open with the Read tool - and an `attachmentsNote` saying what that list does and does not cover. A mockup or design PDF settles the small decisions the work items leave open. Guessing at one you could have opened is how a plausible wrong answer gets committed.
 - `get_issue_context` (READ-ONLY) when you need acceptance criteria from a linked `issueKey`, or whenever `attachmentsNote` says something is not downloaded yet.
 

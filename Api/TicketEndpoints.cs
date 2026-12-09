@@ -603,6 +603,14 @@ public static class TicketEndpoints
                         worktreeRoot = cfg.ResolvedWorktreeRoot,
                         worktreeSetup = cfg.WorktreeSetup,
                         worktreeCopyFiles = cfg.WorktreeCopyFiles,
+                        // What the refine hand-off re-runs once its rebase has moved the branch
+                        // (Invoke-RebaseRecheck): the project's short check, the same list a slice's
+                        // catch-up merge must pass. Empty: the hand-off trusts a clean replay, as before.
+                        rebaseChecks = cfg.Steward.SyncChecks.Select(c => new
+                        {
+                            name = c.Name, run = c.Run, whenChanged = c.WhenChanged,
+                            machineFault = c.MachineFault, timeoutMinutes = c.TimeoutMinutes,
+                        }),
                         // The project's own environment for its workers, {machineCache} unexpanded:
                         // the machine the run lands on says where its cache is (Get-WorkerEnv).
                         workerEnv = cfg.WorkerEnv,

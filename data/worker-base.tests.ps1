@@ -180,6 +180,46 @@ try {
     Check 'merge project: rebased onto local main' "$($rebase.rebased) $($rebase.base) $($rebase.behind)" 'True main 1'
     Check 'merge project: local work arrived' (Test-Path (Join-Path $wt.path 'landed.txt')) $true
 
+    # ---- Invoke-RebaseRecheck: the project's short check, after a rebase that moved the branch ----
+    Write-Host "== Invoke-RebaseRecheck"
+    $mb = "$($rebase.mergeBase)"
+    Check 'the rebase names the merge base it left' ([bool]$mb) $true
+    $none = Invoke-RebaseRecheck -WorkDir $wt.path -Checks @() -Setup @() -BaseRef 'main' -MergeBase $mb
+    Check 'no checks: nothing to run' ($null -eq $none) $true
+
+    $envCheck = if ($IsWindows) { 'if "%WHETSTONE_BASE_REF%"=="main" (exit 0) else (exit 4)' } else { 'test "$WHETSTONE_BASE_REF" = main' }
+    $pass = Invoke-RebaseRecheck -WorkDir $wt.path -Checks @(@{ name = 'typecheck'; run = $envCheck; timeoutMinutes = 1 }) `
+        -Setup @() -BaseRef 'main' -MergeBase $mb
+    Check 'a passing check: ok, named, handed the base ref' "$($pass.ok) $($pass.ran -join ',')" 'True typecheck'
+
+    $failing = Invoke-RebaseRecheck -WorkDir $wt.path -Checks @(@{ name = 'typecheck'; run = 'echo error TS2304 && exit 3'; timeoutMinutes = 1 }) `
+        -Setup @() -BaseRef 'main' -MergeBase $mb
+    Check 'a failing check: names it, and is not a fault' "$($failing.ok) $($failing.failed) $([bool]$failing.fault)" 'False typecheck False'
+    Check '... with what it printed' ($failing.tail -match 'TS2304') $true
+
+    $machine = Invoke-RebaseRecheck -WorkDir $wt.path -Setup @() -BaseRef 'main' -MergeBase $mb `
+        -Checks @(@{ name = 'db tests'; run = 'echo Postgres is down && exit 1'; machineFault = 'Postgres is down'; timeoutMinutes = 1 })
+    Check 'the machine''s fault proves nothing either way' "$($machine.ok) $([bool]$machine.fault) $([bool]$machine.failed)" 'False True False'
+
+    $badSetup = Invoke-RebaseRecheck -WorkDir $wt.path -Setup @('exit 2') -BaseRef 'main' -MergeBase $mb `
+        -Checks @(@{ name = 'typecheck'; run = 'exit 0'; timeoutMinutes = 1 })
+    Check 'a setup that fails is a fault, not the ticket''s' "$($badSetup.ok) $([bool]$badSetup.fault)" 'False True'
+
+    $elsewhere = Invoke-RebaseRecheck -WorkDir $wt.path -Setup @() -BaseRef 'main' -MergeBase $mb `
+        -Checks @(@{ name = 'api'; run = 'exit 3'; whenChanged = @('api/'); timeoutMinutes = 1 })
+    Check 'a check whose paths neither side touched does not run' ($null -eq $elsewhere) $true
+    $byBase = Invoke-RebaseRecheck -WorkDir $wt.path -Setup @() -BaseRef 'main' -MergeBase $mb `
+        -Checks @(@{ name = 'landed'; run = 'exit 3'; whenChanged = @('landed'); timeoutMinutes = 1 })
+    Check '... and one whose paths the base brought in does' $byBase.failed 'landed'
+    $byTicket = Invoke-RebaseRecheck -WorkDir $wt.path -Setup @() -BaseRef 'main' -MergeBase $mb `
+        -Checks @(@{ name = 'mine'; run = 'exit 3'; whenChanged = @('mine.txt'); timeoutMinutes = 1 })
+    Check '... as does one whose paths the ticket changed' $byTicket.failed 'mine'
+
+    $messy = Invoke-RebaseRecheck -WorkDir $wt.path -Setup @() -BaseRef 'main' -MergeBase $mb `
+        -Checks @(@{ name = 'writes'; run = 'echo x> left-behind.txt && echo y>> mine.txt'; timeoutMinutes = 1 })
+    Check 'a check that writes files still passes' $messy.ok $true
+    Check '... and leaves the tree as clean as it found it' ([string](git -C $wt.path status --porcelain)) ''
+
     $l = New-Hub 'rebase-noorigin' -NoOrigin
     $wt = New-TicketWorktree -Repo $l -Branch 't-2' -MergeLocally $true
     Add-Commit -Dir $wt.path -File 'mine.txt' -Subject 'T2: work'

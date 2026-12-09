@@ -216,7 +216,7 @@ public static class StewardFlags
                 flags.Add(new("checks-not-passed", false, false, "These checks do not carry a current pass.", unverified));
         }
 
-        var defects = t.GateFindings.Where(f => f.Ruling != GateRuling.NotADefect).Select(f => f.Title).ToList();
+        var defects = HandoffRequirements.CurrentGateFindings(t).Where(f => f.Ruling != GateRuling.NotADefect).Select(f => f.Title).ToList();
         if (defects.Count > 0)
             flags.Add(new("independent-findings-open", false, false, "The independent analysis raised these and they were not ruled out.", defects));
 

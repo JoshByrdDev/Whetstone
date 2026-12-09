@@ -796,7 +796,7 @@ public partial class StewardService
 
         var notes = await OpenNotesAsync(projectKey, t.Id, ct);
         var qa = t.QaItems.OrderBy(q => q.Order).ToList();
-        var findings = t.GateFindings.OrderBy(f => f.Order).ToList();
+        var findings = HandoffRequirements.CurrentGateFindings(t).ToList();
 
         // Every answer opens with this: which ticket, and what an earlier run meant to do about it -
         // first, because it is often why this review matters. Close each with steward_done_with.
