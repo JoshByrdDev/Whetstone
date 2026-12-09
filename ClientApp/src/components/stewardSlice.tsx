@@ -145,9 +145,13 @@ export const isWalkthrough = (o: StewardPlanOutcome) => /^Z\d+$/.test(o.outcome)
 
 // ---- the strip ---------------------------------------------------------------------------
 
-/** One cell per outcome, grouped by letter. `mini` is the 4px line a card in the plan carries. */
-export function Strip({ unit, standing, mini, focus, onPick }: {
-  unit: StewardPlanUnitView; standing?: Map<string, Standing>; mini?: boolean;
+/**
+ * One cell per outcome, grouped by letter. `mini` is the 4px line a card in the plan carries;
+ * `compact` is a row of small squares, unlabelled and not pickable, for a glance (the Tower's slices),
+ * which sits inside something that is itself the pick.
+ */
+export function Strip({ unit, standing, mini, compact, focus, onPick }: {
+  unit: StewardPlanUnitView; standing?: Map<string, Standing>; mini?: boolean; compact?: boolean;
   focus?: string | null; onPick?: (outcome: string) => void;
 }) {
   const groups = unit.groups.filter(g => g.outcomes.length > 0);
@@ -158,6 +162,27 @@ export function Strip({ unit, standing, mini, focus, onPick }: {
         {groups.map((g, gi) => (
           <span key={g.heading} className="flex" style={{ gap: 1.5, flex: g.outcomes.length, marginLeft: gi ? 3 : 0 }}>
             {g.outcomes.map(o => <i key={o.outcome} style={{ height: 3, flex: 1, background: cellFill(lookOf(o), true) }} />)}
+          </span>
+        ))}
+      </div>
+    );
+  }
+  if (compact) {
+    return (
+      <div className="flex flex-wrap" style={{ gap: '3px 5px', marginTop: 3 }}>
+        {groups.map(g => (
+          <span key={g.heading} className="flex flex-wrap" style={{ gap: 2 }}>
+            {g.outcomes.map(o => {
+              const l = lookOf(o);
+              const why = standing?.get(o.outcome)?.why;
+              return (
+                <span key={o.outcome} title={`${o.outcome} ${LOOK[l].word}${why ? ` - ${why}` : ''}`}
+                  style={{
+                    width: 9, height: 9, background: cellFill(l, false),
+                    border: `1px solid ${l === 'todo' ? 'rgb(var(--w-line-rgb) / .22)' : fade(LOOK[l].c, 70)}`,
+                  }} />
+              );
+            })}
           </span>
         ))}
       </div>

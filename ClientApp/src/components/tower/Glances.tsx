@@ -12,6 +12,7 @@ import { STATIONS, STATION_OF } from '../JourneyTrack';
 import { BODY, MONO, TIER, chamfer } from '../orbit';
 import { ago, label } from '../stewardParts';
 import { LANES, shortTitle } from '../StewardPlan';
+import { Strip, standings } from '../stewardSlice';
 import { colKey, shape } from '../recon/Coverage';
 import { useAllClaudeUsage, tone, formatReset } from '../ClaudeUsage';
 import type { UsageLimit } from '../ClaudeUsage';
@@ -232,8 +233,17 @@ export function AgentTiles({ state, hosts }: { state: DashboardState; hosts: Wor
 
 // ---- Slices -----------------------------------------------------------------------------------
 
-/** The slices' lanes, three to a lane and a count of the rest. A pick opens it on the Steward tab. */
-export function SliceGlance({ units, onPick, per = 3 }: { units: StewardPlanUnitView[]; onPick: (unit: number) => void; per?: number }) {
+/**
+ * The slices' lanes, three to a lane and a count of the rest. A pick opens it on the Steward tab.
+ * A slice with outcomes carries the Steward page's squares, one per outcome, coloured by where it
+ * stands - from the same `standings`, so a square that waits on you there waits on you here.
+ */
+export function SliceGlance({ units, page, onPick, per = 3 }: {
+  units: StewardPlanUnitView[]; page?: StewardPage | null; onPick: (unit: number) => void; per?: number;
+}) {
+  const waiting = page?.waiting;
+  const mode = page?.mode;
+  const standing = useMemo(() => new Map(units.map(u => [u.unit, standings(u, waiting ?? [], mode)])), [units, waiting, mode]);
   return (
     <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${LANES.length}, minmax(0, 1fr))` }}>
       {LANES.map(l => {
@@ -252,6 +262,9 @@ export function SliceGlance({ units, onPick, per = 3 }: { units: StewardPlanUnit
                 </Line>
                 {u.stage === 'building' && u.progress.outcomes > 0 && (
                   <Line style={{ ...small, fontSize: 10.5 }}>{u.progress.done} of {u.progress.outcomes} done</Line>
+                )}
+                {u.stage !== 'idea' && u.groups.some(g => g.outcomes.length > 0) && (
+                  <Strip unit={u} standing={standing.get(u.unit)} compact />
                 )}
               </button>
             ))}

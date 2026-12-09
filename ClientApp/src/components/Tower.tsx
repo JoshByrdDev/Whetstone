@@ -93,7 +93,7 @@ export function Tower({ state, events, onGo }: {
   const steward = <StewardStrip page={page?.page} state={state} />;
   const waiting = <WaitingRows items={items} checking={checking} many={many} max={narrow ? 8 : 5} onOpen={setOpen} />;
   const agents = <AgentTiles state={state} hosts={hosts} />;
-  const slices = project ? <Slices project={project} onPick={openSlice} /> : null;
+  const slices = project ? <Slices project={project} page={page?.page} onPick={openSlice} /> : null;
   const coverage = project ? <ProjectCoverage project={project} /> : null;
   const claude = <ClaudeRows />;
   const feed = <ActivityFeed events={events} fill clip />;
@@ -265,7 +265,7 @@ function useStewardPages(projects: ProjectOpt[]): Map<string, ProjectSteward> {
 }
 
 /** The picked project's slices. Picking one opens it on the Steward tab, where it is worked. */
-function Slices({ project, onPick }: { project: string; onPick: (unit: number) => void }) {
+function Slices({ project, page, onPick }: { project: string; page?: StewardPage | null; onPick: (unit: number) => void }) {
   const [view, setView] = useState<StewardPlanView | null>(null);
   useEffect(() => {
     let live = true;
@@ -281,7 +281,7 @@ function Slices({ project, onPick }: { project: string; onPick: (unit: number) =
   if (!view) return <Quiet>Reading the slices.</Quiet>;
   const units = unitsOf(view);
   if (units.length === 0) return <Quiet>{view.why ?? 'There are no slices yet.'}</Quiet>;
-  return <SliceGlance units={units} onPick={onPick} />;
+  return <SliceGlance units={units} page={page} onPick={onPick} />;
 }
 
 /** The picked project's coverage as a heatmap, re-read every minute. */
