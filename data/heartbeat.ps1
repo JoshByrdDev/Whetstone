@@ -24,6 +24,9 @@ $DataRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 # Berths on other machines - worker hosts. Functions only; with no workerHosts configured every one
 # of them finds nothing to do. See docs/worker-hosts-plan.md.
 . (Join-Path $DataRoot "heartbeat-hosts.ps1")
+# A berth whose run is waiting on something this machine has one of is lent to a short phase while
+# it waits. Functions only.
+. (Join-Path $DataRoot "heartbeat-lend.ps1")
 
 # --- Constants ---
 $LogRetentionDays = 7     # Delete logs older than this
@@ -158,10 +161,14 @@ $script:LastPausedText = $null
 # the claim takes an exclusive lease on whatever it returns - which is the one thing that makes
 # calling it in a tight loop safe, and the reason the fleet needs no coordination of its own.
 function Invoke-ClaimNext {
+    # -Skills asks for those phases only (a lent berth's, see heartbeat-lend.ps1); it is already
+    # narrowed to what is open.
+    param([string[]]$Skills = $null)
     try {
         # While a provider is paused at its usage limit, only the phases that run elsewhere are
         # asked for (see Get-OpenSkills); otherwise any.
-        $body = if ($script:OpenSkills) { @{ skills = @($script:OpenSkills) } | ConvertTo-Json -Compress } else { '{}' }
+        $body = if ($Skills) { @{ skills = @($Skills) } | ConvertTo-Json -Compress }
+                elseif ($script:OpenSkills) { @{ skills = @($script:OpenSkills) } | ConvertTo-Json -Compress } else { '{}' }
         $resp = Invoke-RestMethod -Uri "$DashboardUrl/api/heartbeat/claim-next" -Method Post `
             -ContentType $JsonContentType -Body (ConvertTo-JsonBody $body) -TimeoutSec 15
         return $resp.claimed
@@ -220,8 +227,10 @@ function Get-BusyCount { return $Agents.Count }
 # Tickets being worked HERE, which is what the worker limit limits. The steward's berth is beside the
 # worker slots, not one of them (see $StewardSlot), so it counts as busy and never as a worker; and
 # a worker host's berths are past this machine's ceiling and limited by that host's own slot count.
+# A lent run is not counted either: it sits in the berth of a run that is waiting, which is (see
+# heartbeat-lend.ps1).
 function Get-WorkerCount {
-    return @($Agents.Keys | Where-Object { $_ -le $MaxHeartbeatWorkers }).Count
+    return @($Agents.Keys | Where-Object { $_ -le $MaxHeartbeatWorkers -and -not $Agents[$_].Lent }).Count
 }
 
 function Get-FreeSlot {
@@ -267,6 +276,8 @@ function Update-Fleet {
         # An adopted agent may have no claim file to clean up - it was launched by an orchestrator
         # that is no longer here to have written one this run.
         if ($a.ClaimFile) { Remove-Item $a.ClaimFile -Force -ErrorAction SilentlyContinue }
+        # A run killed while waiting leaves its marker; the next run in this berth is not waiting.
+        Remove-Item (Get-WaitMarkerPath -Slot $slot) -Force -ErrorAction SilentlyContinue
         $Agents.Remove($slot)
     }
 
@@ -411,7 +422,8 @@ function Add-OrphanSteward {
 # the command line: it carries the ticket's description, its master notes and a rendered issue diff,
 # which is far past what a command line can hold and full of characters a shell would eat.
 function Start-Agent {
-    param($Claim, [int]$Slot)
+    # -LentFor: started in a lent berth, and why (heartbeat-lend.ps1).
+    param($Claim, [int]$Slot, [string]$LentFor = '')
 
     $ticketId = "$($Claim.ticket.id)"
     $project  = "$($Claim.project.key)"
@@ -460,8 +472,10 @@ function Start-Agent {
         Phase     = "$($Claim.ticket.phase)"
         ClaimFile = $claimFile
         StartedAt = Get-Date
+        Lent      = [bool]$LentFor
     }
-    Write-Log "Agent $Slot -> ticket #$ticketId [$project] $($Claim.ticket.phase) / $($Claim.skill) (pid $($proc.Id))"
+    $lentNote = if ($LentFor) { " - a lent berth: $LentFor" } else { '' }
+    Write-Log "Agent $Slot -> ticket #$ticketId [$project] $($Claim.ticket.phase) / $($Claim.skill) (pid $($proc.Id))$lentNote"
     return $true
 }
 
@@ -819,6 +833,12 @@ while ($true) {
     # This machine and every worker host, in the order and the way the Heartbeat page says - see
     # Start-Fill in heartbeat-hosts.ps1.
     $launched += Start-Fill
+
+    # Then a short run in the berth of each run here that is only waiting (heartbeat-lend.ps1).
+    if (-not (Test-Path $StopFile)) {
+        try { $launched += Start-LentFill }
+        catch { Write-Log "ERROR lending a waiting berth: $($_.Exception.Message)" }
+    }
 
     # A stop that landed mid-fill goes round to the top rather than being handled here: that is the
     # one place the drain lives, and it keeps this pass from announcing a sleep it will not take.

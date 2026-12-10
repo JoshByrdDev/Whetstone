@@ -3294,6 +3294,17 @@ $env:WHETSTONE_STACK_SLOT = "$stackSlot"
 if ($onHost) {
     try { $boardUri = [Uri]$DashboardUrl; $env:WHETSTONE_BOARD_HOST = "$($boardUri.Host):$($boardUri.Port)" } catch { }
 }
+# Where this run says it is only waiting - for a lock one machine has one of, such as a project's
+# one whole test suite at a time - so the orchestrator can lend its berth to a short phase meanwhile
+# (data/heartbeat-lend.ps1 says what goes in it). The board host's orchestrator is the only reader,
+# so a worker host's runs are not given one. Cleared now and when the run ends: a marker is this
+# run's or nobody's.
+$waitMarker = $null
+if (-not $onHost -and $Agent -ge 1) {
+    $waitMarker = Join-Path $RunDir "waiting-$Agent.json"
+    Remove-Item -LiteralPath $waitMarker -Force -ErrorAction SilentlyContinue
+    $env:WHETSTONE_WAIT_FILE = $waitMarker
+}
 
 # Implement and QA start on a branch brought up to date with the base (Update-BranchAtStart), so a
 # conflict is found while a run that can deal with it is starting rather than after refinement. A
@@ -3991,6 +4002,7 @@ if ($workDir -and $repoDir -and $workDir -ne $repoDir -and $workDir -ne $DataRoo
     }
     catch { Write-Log "  Could not look for processes left in the worktree: $($_.Exception.Message)" }
 }
+if ($waitMarker) { Remove-Item -LiteralPath $waitMarker -Force -ErrorAction SilentlyContinue }
 
 # A review run must leave the branch EXACTLY as it found it, so none of the tidying below applies to
 # one - and the leftover commit in particular would be actively destructive here. On every other

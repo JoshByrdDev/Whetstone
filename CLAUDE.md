@@ -529,6 +529,24 @@ The tests are the specification of the limits:
 dotnet test Whetstone.Tests -c Release --filter "FullyQualifiedName~Steward"
 ```
 
+## A run that is only waiting lends its berth
+
+A run can sit for half an hour waiting on something a machine has one of - a project that allows one
+whole test suite at a time makes the second wait for the first. Ending it would free the berth and
+lose everything its agent knows, so it keeps the berth and the orchestrator **lends** it:
+`worker.ps1` hands each run on the board host `WHETSTONE_WAIT_FILE` (`data/run/waiting-<slot>.json`),
+the project's own waiting script writes `{ pid, what, since }` there while it waits, and
+`Start-LentFill` (`data/heartbeat-lend.ps1`) starts one short run (`$LendableSkills`: speculate,
+refine) per waiting run, in a berth number past the count. A lent run is not counted as a worker,
+and when the wait ends it finishes where it is - one over the count for a few minutes, never a stop.
+A marker is believed only while its process is alive and the file is fresh, so a killed waiter lends
+nothing. Board host only: a worker host's runs are given no wait file. The heartbeat reads its
+scripts once, so a change here needs the heartbeat restarted, not only the board.
+
+```bash
+pwsh -NoProfile -ExecutionPolicy Bypass -File data/heartbeat-lend.tests.ps1
+```
+
 ## Worker hosts
 
 A board can borrow berths on a second machine on the LAN: a **worker host**, which runs workers and
