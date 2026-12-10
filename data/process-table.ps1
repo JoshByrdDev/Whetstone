@@ -66,3 +66,115 @@ function Stop-ProcessTree {
     if ($OnWindows) { & taskkill.exe /PID $Id /T /F *> $null; return }
     try { [System.Diagnostics.Process]::GetProcessById($Id).Kill($true) } catch { }
 }
+
+# --- What a run left running in its worktree ---
+#
+# An agent's background command outlives the agent: when the run ends, its shell is handed to the
+# system (a parent of 1 on a Mac, a parent that is gone on Windows) and goes on. One that went on was
+# a whole database suite, started seconds before its run handed off: it held a project's one-suite
+# lock for nobody, and the next run's suite waited its full forty minutes behind it. So when a run
+# ends, whatever it left in its worktree is stopped (Stop-LeftoverProcesses, from worker.ps1).
+#
+# A leftover is a process that is orphaned (its parent is gone), started since the run began, and
+# in the worktree - its working folder is, or its command line names a path in it - together with
+# everything it started. Orphaned is what keeps this to the run's own: an analysis the board runs in
+# the same worktree, or a person's shell open there, still has its parent and is never touched.
+
+# Each process's working folder where the OS gives it cheaply: lsof on a Mac or Linux. Windows has
+# no cheap way to read another process's folder, so there the command line alone places a process.
+function Get-ProcessFolders {
+    $map = @{}
+    if ($OnWindows) { return $map }
+    $p = 0
+    foreach ($l in @(& lsof -w -d cwd -Fpn 2>$null)) {
+        if ($l.StartsWith('p')) { $p = 0; [void][int]::TryParse($l.Substring(1), [ref]$p) }
+        elseif ($l.StartsWith('n') -and $p -gt 0) { $map[$p] = $l.Substring(1) }
+    }
+    return $map
+}
+
+# Whether $Text names $Folder or a path under it: the folder's path followed by the end, a
+# separator, a quote or a space - so ticket-20 is never found in ticket-2028.
+function Test-NamesFolder {
+    param([string]$Text, [string]$Folder)
+    if (-not $Text -or -not $Folder) { return $false }
+    $cmp = if ($OnWindows) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    $roots = @($Folder)
+    if ($OnWindows) { $roots += $Folder.Replace('\', '/') }
+    foreach ($root in $roots) {
+        $i = $Text.IndexOf($root, $cmp)
+        while ($i -ge 0) {
+            $after = $i + $root.Length
+            if ($after -ge $Text.Length -or $Text[$after] -in [char[]]@('/', '\', '"', "'", ' ', ';', ')')) { return $true }
+            $i = $Text.IndexOf($root, $after, $cmp)
+        }
+    }
+    return $false
+}
+
+# The leftovers, from a table (Get-ProcessTable) and folders (Get-ProcessFolders), so the tests can
+# hand it any machine's. Roots first, then what each started. $Spare are never chosen.
+function Select-LeftoverProcesses {
+    param([object[]]$Table, [hashtable]$Folders = @{}, [string]$Folder, [datetime]$Since, [int[]]$Spare = @())
+    if (-not $Folder -or -not $Table) { return @() }
+    $root = $Folder.TrimEnd('/', '\')
+    if (-not $root) { return @() }
+    $byId = @{}; foreach ($r in $Table) { $byId[[int]$r.ProcessId] = $r }
+    $children = @{}
+    foreach ($r in $Table) {
+        $pp = [int]$r.ParentProcessId
+        if (-not $children.ContainsKey($pp)) { $children[$pp] = New-Object System.Collections.Generic.List[object] }
+        $children[$pp].Add($r)
+    }
+    $isNew = { param($r) $null -ne $r.CreationDate -and $r.CreationDate -ge $Since }
+    $orphaned = {
+        param($r)
+        $pp = [int]$r.ParentProcessId
+        if ($pp -le 1) { return $true }
+        $parent = $byId[$pp]
+        if (-not $parent) { return $true }
+        # A parent id that was reused: the process holding it now started after the child did.
+        return ($null -ne $parent.CreationDate -and $null -ne $r.CreationDate -and $parent.CreationDate -gt $r.CreationDate)
+    }
+    $chosen = New-Object System.Collections.Generic.List[object]
+    $seen = @{}
+    foreach ($r in $Table) {
+        $id = [int]$r.ProcessId
+        if ($id -in $Spare -or -not (& $isNew $r) -or -not (& $orphaned $r)) { continue }
+        $here = (Test-NamesFolder -Text "$($r.CommandLine)" -Folder $root) -or
+                ($Folders.ContainsKey($id) -and (Test-NamesFolder -Text "$($Folders[$id])" -Folder $root))
+        if (-not $here) { continue }
+        $queue = New-Object System.Collections.Generic.Queue[object]
+        $queue.Enqueue($r)
+        while ($queue.Count) {
+            $c = $queue.Dequeue()
+            $cid = [int]$c.ProcessId
+            if ($seen.ContainsKey($cid) -or $cid -in $Spare) { continue }
+            $seen[$cid] = $true
+            $chosen.Add($c)
+            if ($children.ContainsKey($cid)) {
+                foreach ($k in $children[$cid]) { if (& $isNew $k) { $queue.Enqueue($k) } }
+            }
+        }
+    }
+    return $chosen.ToArray()
+}
+
+# Stop what a run left in $Folder, started since $Since. Never this process or anything above it.
+# Returns the rows it stopped.
+function Stop-LeftoverProcesses {
+    param([string]$Folder, [datetime]$Since)
+    if (-not $Folder -or -not (Test-Path -LiteralPath $Folder)) { return @() }
+    $table = @(Get-ProcessTable)
+    $spare = New-Object System.Collections.Generic.List[int]
+    $byId = @{}; foreach ($r in $table) { $byId[[int]$r.ProcessId] = $r }
+    $at = $PID
+    while ($at -gt 0 -and -not $spare.Contains($at)) {
+        $spare.Add($at)
+        $at = if ($byId[$at]) { [int]$byId[$at].ParentProcessId } else { 0 }
+    }
+    $full = try { [IO.Path]::GetFullPath($Folder) } catch { $Folder }
+    $left = @(Select-LeftoverProcesses -Table $table -Folders (Get-ProcessFolders) -Folder $full -Since $Since -Spare $spare.ToArray())
+    foreach ($r in $left) { Stop-ProcessTree -Id ([int]$r.ProcessId) }
+    return $left
+}

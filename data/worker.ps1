@@ -3618,6 +3618,8 @@ $streamState = @{ LastMessage = $null }
 # watchdog matching the wrong executable is a watchdog that quietly never fires.
 $activityFile = Join-Path $RunDir "activity.worker-$PID"
 $workerTimer = [System.Diagnostics.Stopwatch]::StartNew()
+# What the agent leaves running in its worktree is stopped when it ends; this is when it began.
+$agentStartedAt = (Get-Date).AddSeconds(-5)
 $watchdog = Start-AgentWatchdog -RootPid $PID -Pattern $AgentProvider.ProcessPattern `
     -TimeoutSeconds ([int]($WorkerTimeoutMinutes * 60)) -StallSeconds ([int]($WorkerStallMinutes * 60)) -ActivityFile $activityFile
 
@@ -3974,6 +3976,21 @@ elseif (-not $resultReceived) {
 # half-written tree. A failure is not this run's to report: the marker stays, and the next phase
 # sets the worktree up again in the foreground, blocking the ticket with the output if it fails there.
 if ($setupJob) { $null = Wait-BackgroundSetup -Job $setupJob }
+
+# Whatever the agent left running in its worktree - a background test suite, a dev server - outlives
+# it, owned by nobody. A suite left so held a project's one-suite lock for forty minutes against the
+# next run's (Stop-LeftoverProcesses says what counts). Only a worktree of the ticket's own: never the
+# project's checkout or this folder, where a person's processes are.
+if ($workDir -and $repoDir -and $workDir -ne $repoDir -and $workDir -ne $DataRoot -and $agentStartedAt) {
+    try {
+        $leftRunning = @(Stop-LeftoverProcesses -Folder $workDir -Since $agentStartedAt)
+        if ($leftRunning.Count) {
+            $what = ($leftRunning | Select-Object -First 6 | ForEach-Object { "$($_.ProcessId) $("$($_.CommandLine)".Substring(0, [Math]::Min(100, "$($_.CommandLine)".Length)))" }) -join '; '
+            Write-Log "  Stopped $($leftRunning.Count) process(es) the $skill run left running in its worktree: $what"
+        }
+    }
+    catch { Write-Log "  Could not look for processes left in the worktree: $($_.Exception.Message)" }
+}
 
 # A review run must leave the branch EXACTLY as it found it, so none of the tidying below applies to
 # one - and the leftover commit in particular would be actively destructive here. On every other
