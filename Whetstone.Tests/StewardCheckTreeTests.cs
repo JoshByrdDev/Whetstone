@@ -95,6 +95,21 @@ public class StewardCheckTreeTests : IDisposable
     }
 
     [Fact]
+    public async Task Its_setup_is_told_the_projects_own_folder_as_a_workers_is()
+    {
+        // A setup command names a file kept in the project's folder by WHETSTONE_PROJECT_DIR; unset,
+        // it fails and every merge's checks answer that they could not run.
+        var cfg = Path.Combine(_root, "data", "projects", "alpha", "project.defaults.json");
+        File.WriteAllText(cfg, File.ReadAllText(cfg).Replace("echo ready> setup.txt",
+            OperatingSystem.IsWindows() ? "echo %WHETSTONE_PROJECT_DIR%> setup.txt" : "echo $WHETSTONE_PROJECT_DIR > setup.txt"));
+
+        var tree = await _svc.CheckTreeAtAsync("alpha", "at-tip", Git("rev-parse", "ticket-1"));
+        Assert.Null(tree.Error);
+        Assert.Equal(Path.Combine(_root, "data", "projects", "alpha"), File.ReadAllText(Path.Combine(tree.Dir!, "setup.txt")).Trim());
+        await tree.Release();
+    }
+
+    [Fact]
     public async Task A_setup_that_fails_says_so_and_leaves_nothing()
     {
         var cfg = Path.Combine(_root, "data", "projects", "alpha", "project.defaults.json");

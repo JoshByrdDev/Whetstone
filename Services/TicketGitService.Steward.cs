@@ -807,7 +807,7 @@ public partial class TicketGitService
     public Task<CheckTree> CheckTreeAtAsync(string projectKey, string label, string sha, CancellationToken ct = default)
     {
         var (cfg, repo, _) = HubOf(projectKey);
-        return CheckTreeInAsync(cfg, repo, "", cfg.WorktreeCopyFiles, cfg.WorktreeSetup, label, sha, ct);
+        return CheckTreeInAsync(projectKey, cfg, repo, "", cfg.WorktreeCopyFiles, cfg.WorktreeSetup, label, sha, ct);
     }
 
     /// <summary>
@@ -823,11 +823,11 @@ public partial class TicketGitService
         var member = cfg.Repos.FirstOrDefault(m => string.Equals(m.Dir, repoDir, StringComparison.OrdinalIgnoreCase));
         if (member is null)
             return Task.FromResult(new CheckTree(null, () => Task.CompletedTask, $"{cfg.DisplayName} has no repo named '{repoDir}'."));
-        return CheckTreeInAsync(cfg, member.HubPath(cfg.ProjectPath ?? ""), member.Dir, member.WorktreeCopyFiles, member.WorktreeSetup,
+        return CheckTreeInAsync(projectKey, cfg, member.HubPath(cfg.ProjectPath ?? ""), member.Dir, member.WorktreeCopyFiles, member.WorktreeSetup,
             $"{member.Dir}-{label}", sha, ct);
     }
 
-    private async Task<CheckTree> CheckTreeInAsync(ProjectConfig cfg, string repo, string repoDir, IReadOnlyList<string> copyFiles,
+    private async Task<CheckTree> CheckTreeInAsync(string projectKey, ProjectConfig cfg, string repo, string repoDir, IReadOnlyList<string> copyFiles,
         IReadOnlyList<string> setup, string label, string sha, CancellationToken ct)
     {
         static Task None() => Task.CompletedTask;
@@ -856,9 +856,12 @@ public partial class TicketGitService
         // the board host, which has never been the slow machine, so the ceiling alone stands here.
         var minutes = _registry.GetGlobalConfig().TryGetValue("worktreeSetupTimeoutMinutes", out var m)
             && m.ValueKind == System.Text.Json.JsonValueKind.Number && m.TryGetDouble(out var mm) && mm > 0 ? mm : 60;
+        // The project's own folder, as a worker's setup has it (WHETSTONE_PROJECT_DIR in worker.ps1):
+        // a setup command names a file kept there - a compose file that moves the stack's ports, say.
+        var setupEnv = new Dictionary<string, string> { ["WHETSTONE_PROJECT_DIR"] = _registry.Paths.ProjectDir(projectKey) };
         foreach (var cmd in setup.Where(c => !string.IsNullOrWhiteSpace(c)))
         {
-            var run = await RunCheckAsync(dir, cmd, TimeSpan.FromMinutes(minutes), ct: ct);
+            var run = await RunCheckAsync(dir, cmd, TimeSpan.FromMinutes(minutes), setupEnv, ct);
             if (run.Ok) continue;
             await Release();
             return new(null, None, $"'{cmd}' failed setting up the check tree{(run.TimedOut ? $" (did not finish in {minutes} minutes)" : "")}:\n{run.Output}");
