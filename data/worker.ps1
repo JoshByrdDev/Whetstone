@@ -1065,8 +1065,9 @@ function Resolve-Worktree {
                 # skipped on this track on purpose. Anything here means a run edited their code,
                 # which is the one thing this phase must never do, so it is reported rather than
                 # tidied away.
-                $dirty = git -C $wtPath status --porcelain 2>$null
-                if ($dirty) {
+                # A generated file rewritten in its own line endings is not an edit (Get-ReadTreeChanges).
+                $dirty = @(Get-ReadTreeChanges -Path $wtPath -Restore)
+                if ($dirty.Count -gt 0) {
                     return @{ ok = $false; reason = "the review worktree at '$wtPath' has uncommitted changes - a previous run modified code it was only supposed to read. Inspect and clean it by hand" }
                 }
 
@@ -3958,7 +3959,7 @@ if ($repoDir -and $readsOnly) {
     $readPlaces = if ($multiRepo -and $workMembers) { @($workMembers | ForEach-Object { @{ dir = $_.dir; path = $_.path } }) }
                   else { @(@{ dir = ''; path = $workDir }) }
     foreach ($place in $readPlaces) {
-        $dirty = @(git -C $place.path status --porcelain 2>$null | Where-Object { $_ })
+        $dirty = @(Get-ReadTreeChanges -Path $place.path -Restore)
         if ($dirty.Count -eq 0) { continue }
         $names = ($dirty | Select-Object -First 10 | ForEach-Object { "- $($_.Trim())" }) -join "`n"
         $inRepo = if ($place.dir) { " in ``$($place.dir)``" } else { "" }

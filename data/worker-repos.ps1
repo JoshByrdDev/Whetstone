@@ -584,6 +584,31 @@ function Get-TouchedMembers {
 function Get-ReadOnlyFaults {
     param([object[]]$Members)
     return @(@($Members) | Where-Object {
-        $_.readOnly -and $_.path -and (Test-Path $_.path) -and @(git -C $_.path status --porcelain 2>$null | Where-Object { $_ }).Count -gt 0
+        $_.readOnly -and $_.path -and (Test-Path $_.path) -and @(Get-ReadTreeChanges -Path $_.path).Count -gt 0
     })
+}
+
+# What a tree that was only to be read really has changed: git status's lines, less each tracked
+# file whose content still matches HEAD. Those are not edits. A project's own tooling rewrites a
+# generated file every time the app is built or run (a router's route tree, say), in its own line
+# endings, and under core.autocrlf git then lists the file as modified while its diff is empty - a
+# review once blocked the next review of the same branch on exactly that. -Restore checks such a
+# file out again, so the tree is level for the next checkout. An untracked file, a staged one, and
+# anything whose content differs, still count: those are what a run must not leave behind.
+function Get-ReadTreeChanges {
+    param([string]$Path, [switch]$Restore)
+    $changes = New-Object System.Collections.Generic.List[string]
+    foreach ($line in @(git -C $Path status --porcelain 2>$null | Where-Object { $_ })) {
+        $file = if ($line.Length -gt 3) { $line.Substring(3) } else { '' }
+        # A quoted name (spaces, non-ASCII) is left counted rather than parsed: the cautious side.
+        if ($line.StartsWith(' M ') -and $file -and -not $file.StartsWith('"')) {
+            git -C $Path diff --quiet --ignore-cr-at-eol HEAD -- $file 2>$null
+            if ($LASTEXITCODE -eq 0) {
+                if ($Restore) { git -C $Path checkout -q -- $file 2>$null }
+                continue
+            }
+        }
+        $changes.Add($line)
+    }
+    return $changes.ToArray()
 }

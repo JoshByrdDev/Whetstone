@@ -540,6 +540,33 @@ try {
     Check '... and the ticket stays with the owner' $script:phase 'NeedsReview'
     Check 'the repo the reviewer never saw is squashed as usual' "$(git -C $uApi rev-list --count origin/develop..HEAD)" 1
     $reviewedOn = $null
+
+    # ---- a tree that was only read: a generated file rewritten in its own line endings is no edit
+    $eol = Join-Path $root 'eol'
+    New-Item -ItemType Directory -Path $eol -Force | Out-Null
+    git -C $eol init -b main *> $null
+    Set-Identity -Dir $eol
+    git -C $eol config core.autocrlf false
+    [IO.File]::WriteAllText((Join-Path $eol 'routes.gen.ts'), "export const a = 1;`r`nexport const b = 2;`r`n")
+    [IO.File]::WriteAllText((Join-Path $eol 'app.ts'), "one`r`n")
+    git -C $eol add -A *> $null
+    git -C $eol commit -q -m 'committed with CRLF' *> $null
+    git -C $eol config core.autocrlf true
+    # The tooling writes the same content back with LF, as a router's generator does on every build.
+    [IO.File]::WriteAllText((Join-Path $eol 'routes.gen.ts'), "export const a = 1;`nexport const b = 2;`n")
+    Check 'git status calls the rewritten file modified' (@(git -C $eol status --porcelain | Where-Object { $_ }).Count) 1
+    Check 'a line-ending rewrite is not a change' (@(Get-ReadTreeChanges -Path $eol).Count) 0
+    Check '... and is left alone unless asked' (@(git -C $eol status --porcelain | Where-Object { $_ }).Count) 1
+    Check '... -Restore puts it back' (@(Get-ReadTreeChanges -Path $eol -Restore).Count) 0
+    Check '... so the tree is clean for the next checkout' (@(git -C $eol status --porcelain | Where-Object { $_ }).Count) 0
+    [IO.File]::WriteAllText((Join-Path $eol 'app.ts'), "two`r`n")
+    [IO.File]::WriteAllText((Join-Path $eol 'new.ts'), "x`r`n")
+    [IO.File]::WriteAllText((Join-Path $eol 'routes.gen.ts'), "export const a = 1;`nexport const b = 2;`n")
+    $real = @(Get-ReadTreeChanges -Path $eol -Restore)
+    Check 'a real edit and an untracked file still count, the rewrite does not' (($real | ForEach-Object { $_.Substring(3) } | Sort-Object) -join ',') 'app.ts,new.ts'
+    git -C $eol checkout -q -- app.ts; Remove-Item (Join-Path $eol 'new.ts')
+    [IO.File]::WriteAllText((Join-Path $eol 'app.ts'), "three`r`n"); git -C $eol add app.ts *> $null
+    Check 'a staged edit counts' (@(Get-ReadTreeChanges -Path $eol).Count) 1
 }
 catch {
     # A check that throws skips every check after it, which would otherwise read as a pass.
