@@ -314,7 +314,22 @@ public partial class TicketGitService
     /// <summary>The base branch's head in the hub, or null when it cannot be read.</summary>
     public async Task<string?> BaseHeadAsync(string projectKey, CancellationToken ct = default)
     {
-        var (_, repo, baseBranch) = HubOf(projectKey);
+        var (cfg, repo, baseBranch) = HubOf(projectKey);
+        // A project of several repos - only ever a feature-branch steward's - has a head per repo.
+        // Read together, as one mark: any of them moving is the base moving. Null when any cannot
+        // be read, which never rests.
+        if (cfg.IsMultiRepo)
+        {
+            var heads = new List<string>();
+            foreach (var target in TargetsOf(cfg).Where(t => !t.ReadOnly))
+            {
+                if (!IsGitRepo(target.Path)) return null;
+                var h = await GitAsync(target.Path, ct, "rev-parse", "--verify", "--quiet", $"refs/heads/{target.BaseBranch}");
+                if (!h.Ok) return null;
+                heads.Add($"{target.Dir}@{h.Stdout.Trim()}");
+            }
+            return heads.Count == 0 ? null : string.Join(",", heads);
+        }
         if (!IsGitRepo(repo)) return null;
         var r = await GitAsync(repo, ct, "rev-parse", "--verify", "--quiet", $"refs/heads/{baseBranch}");
         return r.Ok ? r.Stdout.Trim() : null;
@@ -536,6 +551,7 @@ public partial class TicketGitService
     /// </summary>
     public async Task<BranchChange?> BranchChangeAsync(string projectKey, string branch, CancellationToken ct = default)
     {
+        if (_registry.GetProjectConfig(projectKey).IsMultiRepo) return await ReposChangeAsync(projectKey, branch, ct);
         var (cfg, repo, baseBranch) = await TicketHubOfAsync(projectKey, branch, ct);
         if (string.IsNullOrWhiteSpace(branch) || !IsGitRepo(repo)) return null;
         if (!(await GitAsync(repo, ct, "rev-parse", "--verify", "--quiet", $"refs/heads/{branch}")).Ok) return null;
@@ -559,6 +575,24 @@ public partial class TicketGitService
     /// </summary>
     public async Task<string?> PathsChangeIdAsync(string projectKey, string branch, IReadOnlyList<string> paths, CancellationToken ct = default)
     {
+        if (_registry.GetProjectConfig(projectKey).IsMultiRepo)
+        {
+            if (paths.Count == 0) return null;
+            var each = new List<string>();
+            foreach (var r in await TicketReposAsync(projectKey, branch, ct))
+            {
+                var mine = paths.Where(p => p.StartsWith(r.Dir + "/", StringComparison.Ordinal)).Select(p => p[(r.Dir.Length + 1)..]).ToList();
+                if (mine.Count == 0) continue;
+                var pathArgs = new List<string> { "diff", "--no-renames", "--no-color", $"--src-prefix=a/{r.Dir}/", $"--dst-prefix=b/{r.Dir}/",
+                    $"{r.BaseRef}...{branch}", "--" };
+                pathArgs.AddRange(mine.Select(p => ":(literal)" + p));
+                var d = await GitAsync(r.Path, ct, TimeSpan.FromSeconds(60), pathArgs.ToArray());
+                if (!d.Ok) return null;
+                each.Add(d.Stdout);
+            }
+            var joined = string.Concat(each);
+            return joined.Trim().Length > 0 ? ChangeIdOf(joined) : null;
+        }
         var (cfg, repo, baseBranch) = await TicketHubOfAsync(projectKey, branch, ct);
         if (paths.Count == 0 || string.IsNullOrWhiteSpace(branch) || !IsGitRepo(repo)) return null;
         if (!(await GitAsync(repo, ct, "rev-parse", "--verify", "--quiet", $"refs/heads/{branch}")).Ok) return null;
@@ -568,6 +602,78 @@ public partial class TicketGitService
         args.AddRange(paths.Select(p => ":(literal)" + p));
         var diff = await GitAsync(repo, ct, TimeSpan.FromSeconds(60), args.ToArray());
         return diff.Ok && diff.Stdout.Trim().Length > 0 ? ChangeIdOf(diff.Stdout) : null;
+    }
+
+    /// <summary>One repo of a ticket's change on a project of several: where it is, and what it is measured against.</summary>
+    private sealed record TicketRepo(string Dir, string Path, string BaseRef);
+
+    /// <summary>
+    /// The repos of a project of several that <paramref name="branch"/> has commits in, ahead of its
+    /// own base ref for that ticket (<see cref="ForTicketAsync"/>, <see cref="BaseRefAsync"/>) - the
+    /// committed half of <see cref="TouchedAsync"/>'s rule, because what a steward reads of a ticket
+    /// is what is committed. Read-only repos never are; a repo without the branch is not in it.
+    /// </summary>
+    private async Task<IReadOnlyList<TicketRepo>> TicketReposAsync(string projectKey, string branch, CancellationToken ct)
+    {
+        var cfg = _registry.GetProjectConfig(projectKey);
+        var found = new List<TicketRepo>();
+        if (string.IsNullOrWhiteSpace(branch)) return found;
+        foreach (var target in TargetsOf(cfg).Where(t => !t.ReadOnly))
+        {
+            if (!IsGitRepo(target.Path)) continue;
+            if (!(await GitAsync(target.Path, ct, "rev-parse", "--verify", "--quiet", $"refs/heads/{branch}")).Ok) continue;
+            var mine = await ForTicketAsync(cfg, target, branch, ct) ?? target;
+            if (await BaseRefAsync(target.Path, cfg, mine.BaseBranch, ct) is not { } baseRef) continue;
+            var (_, ahead) = await CountAsync(target.Path, baseRef, branch, ct);
+            if (ahead > 0) found.Add(new TicketRepo(target.Dir, target.Path, baseRef));
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// <see cref="BranchChangeAsync"/> on a project of several repos: every repo the ticket has
+    /// commits in, read as one change. Files name their repo first (<c>alpha-api/src/Foo.cs</c>); the
+    /// counts add up, except behind, which is the most any one repo is behind; the tip is every
+    /// repo's, <c>dir@sha</c> joined like <see cref="Models.QaItem.VerifiedOn"/>; the change id is of
+    /// the diffs together, each with its repo in its paths. Null when the branch is in none of them;
+    /// a branch with no commits anywhere is a change of nothing, as on a project of one.
+    /// </summary>
+    private async Task<BranchChange?> ReposChangeAsync(string projectKey, string branch, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(branch)) return null;
+        var cfg = _registry.GetProjectConfig(projectKey);
+        var anywhere = false;
+        foreach (var target in TargetsOf(cfg).Where(t => !t.ReadOnly && IsGitRepo(t.Path)))
+            if ((await GitAsync(target.Path, ct, "rev-parse", "--verify", "--quiet", $"refs/heads/{branch}")).Ok) { anywhere = true; break; }
+        if (!anywhere) return null;
+
+        var repos = await TicketReposAsync(projectKey, branch, ct);
+        if (repos.Count == 0) return new BranchChange(Array.Empty<string>(), 0, 0, "", "", null, null);
+
+        var files = new List<string>();
+        var stats = new List<string>();
+        var tips = new List<string>();
+        var bases = new List<string>();
+        var diffs = new System.Text.StringBuilder();
+        int behind = 0, ahead = 0;
+        foreach (var r in repos)
+        {
+            var range = $"{r.BaseRef}...{branch}";
+            files.AddRange((await GitAsync(r.Path, ct, "diff", "--name-only", "--no-renames", range)).Stdout
+                .Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Select(l => $"{r.Dir}/{l}"));
+            var (b, a) = await CountAsync(r.Path, r.BaseRef, branch, ct);
+            behind = Math.Max(behind, b);
+            ahead += a;
+            stats.Add($"{r.Dir}: {(await GitAsync(r.Path, ct, "diff", "--shortstat", range)).Stdout.Trim()}");
+            tips.Add($"{r.Dir}@{(await GitAsync(r.Path, ct, "rev-parse", $"refs/heads/{branch}")).Stdout.Trim()}");
+            bases.Add($"{r.Dir}:{r.BaseRef}");
+            var d = await GitAsync(r.Path, ct, TimeSpan.FromSeconds(60), "diff", "--no-renames", "--no-color",
+                $"--src-prefix=a/{r.Dir}/", $"--dst-prefix=b/{r.Dir}/", range);
+            if (d.Ok) diffs.Append(d.Stdout);
+        }
+        var all = diffs.ToString();
+        return new BranchChange(files, behind, ahead, string.Join("; ", stats), string.Join(",", bases), string.Join(",", tips),
+            all.Length > 0 ? ChangeIdOf(all) : null);
     }
 
     /// <summary>
@@ -590,6 +696,31 @@ public partial class TicketGitService
     public async Task<(string Text, bool Cut, int Length)?> BranchDiffAsync(
         string projectKey, string branch, string? path, int maxChars, CancellationToken ct = default)
     {
+        if (_registry.GetProjectConfig(projectKey).IsMultiRepo)
+        {
+            if (string.IsNullOrWhiteSpace(branch)) return null;
+            var repos = await TicketReposAsync(projectKey, branch, ct);
+            if (repos.Count == 0) return null;
+            var wanted = path?.Trim().Replace('\\', '/');
+            var text = new System.Text.StringBuilder();
+            foreach (var rp in repos)
+            {
+                // A path names its repo first on a project of several; the diff's own paths do too.
+                string? inRepo = null;
+                if (!string.IsNullOrEmpty(wanted))
+                {
+                    if (!wanted.StartsWith(rp.Dir + "/", StringComparison.Ordinal)) continue;
+                    inRepo = wanted[(rp.Dir.Length + 1)..];
+                }
+                var diffArgs = new List<string> { "diff", $"--src-prefix=a/{rp.Dir}/", $"--dst-prefix=b/{rp.Dir}/", $"{rp.BaseRef}...{branch}" };
+                if (inRepo is not null) { diffArgs.Add("--"); diffArgs.Add(inRepo); }
+                var d = await GitAsync(rp.Path, ct, TimeSpan.FromSeconds(60), diffArgs.ToArray());
+                if (!d.Ok) return null;
+                text.Append(d.Stdout);
+            }
+            var all = text.ToString();
+            return all.Length > maxChars ? (all[..maxChars], true, all.Length) : (all, false, all.Length);
+        }
         var (cfg, repo, baseBranch) = await TicketHubOfAsync(projectKey, branch, ct);
         if (string.IsNullOrWhiteSpace(branch) || !IsGitRepo(repo)) return null;
         var baseRef = await BaseRefAsync(repo, cfg, baseBranch, ct);

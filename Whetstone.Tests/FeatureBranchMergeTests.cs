@@ -193,6 +193,44 @@ public class FeatureBranchMergeTests : IDisposable
         Assert.Contains("checked out", web.LocalNote);
     }
 
+    // ---- what a feature-branch steward reads of a ticket across repos (TicketGitService.Steward) ---
+
+    [Fact]
+    public async Task A_stewards_read_of_a_feature_ticket_spans_the_repos_it_has_commits_in()
+    {
+        OnBranch("alpha-web", Fix, "web.txt", "W: the fix");
+        OnBranch("alpha-web", Fix, "web2.txt", "W: the rest of it");
+
+        var change = await _svc.BranchChangeAsync("alpha", Fix);
+        Assert.NotNull(change);
+        // alpha-api holds the branch with nothing on it, so it is not in the ticket.
+        Assert.Equal(new[] { "alpha-web/web.txt", "alpha-web/web2.txt" }, change!.Files.OrderBy(f => f));
+        Assert.Equal(2, change.Ahead);
+        Assert.Equal(0, change.Behind);
+        Assert.StartsWith("alpha-web@", change.Tip);
+        Assert.Equal($"alpha-web:origin/{Feature}", change.BaseRef);
+        Assert.NotNull(change.ChangeId);
+
+        var diff = await _svc.BranchDiffAsync("alpha", Fix, null, 100_000);
+        Assert.Contains("+++ b/alpha-web/web.txt", diff!.Value.Text);
+        var one = await _svc.BranchDiffAsync("alpha", Fix, "alpha-web/web2.txt", 100_000);
+        Assert.Contains("web2.txt", one!.Value.Text);
+        Assert.DoesNotContain("+++ b/alpha-web/web.txt", one.Value.Text);
+
+        Assert.NotNull(await _svc.PathsChangeIdAsync("alpha", Fix, new[] { "alpha-web/web.txt" }));
+        Assert.Null(await _svc.PathsChangeIdAsync("alpha", Fix, new[] { "alpha-api/nothing.txt" }));
+
+        // The feature moving on origin under it - another ticket landing - is behind, not a different change.
+        PushFromElsewhere("alpha-web", "other.txt", "F: another ticket of the feature");
+        Git(Hub("alpha-web"), "fetch", "-q", "origin");
+        var later = await _svc.BranchChangeAsync("alpha", Fix);
+        Assert.Equal(1, later!.Behind);
+        Assert.Equal(change.ChangeId, later.ChangeId);
+
+        // A branch in no repo is no change at all.
+        Assert.Null(await _svc.BranchChangeAsync("alpha", "jb/PROJ-999"));
+    }
+
     // ---- the whole-feature review (FeatureReview, docs/feature-review-plan.md) ----------------------
 
     private FeatureReview FeatureReviewOn(DashboardDbContext ctx) => new(ctx, new TicketService(ctx), _svc, _registry);

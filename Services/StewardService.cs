@@ -117,9 +117,16 @@ public partial class StewardService
     /// <summary>Why this project's steward may not act at all, or null when it may.</summary>
     private static StewardReply? Off(ProjectConfig? cfg, string projectKey) =>
         cfg is null ? Refuse("no-project", $"There is no enabled project '{projectKey}'.")
-        : cfg.IsMultiRepo ? Refuse("off", $"{cfg.DisplayName} has no steward: a project of several repos cannot have one yet (docs/multi-repo-plan.md).")
+        : cfg.IsMultiRepo && !cfg.StewardOnFeatures ? Refuse("off", $"{cfg.DisplayName} has no steward: a project of several repos can have one only on its feature branches (mergeIntoFeatureBranches).")
         : cfg.StewardMode == StewardMode.Off ? Refuse("off", $"{cfg.DisplayName} has no steward: its mode is off, and only its owner changes that.")
         : null;
+
+    /// <summary>
+    /// Which kind of steward this is, said at the top of every begin and status so a run reads its
+    /// own rules for it: "slices", or "features" - only the tickets filed on a feature branch, no
+    /// filing, no slices, and the merge into the feature the owner's (data/steward-prompt.md).
+    /// </summary>
+    private static string Scope(ProjectConfig cfg) => cfg.StewardOnFeatures ? "features" : "slices";
 
     public async Task<bool> RunOpenAsync(string projectKey) =>
         await _leases.HolderOfAsync(LeaseKey(projectKey)) is not null;
@@ -141,6 +148,11 @@ public partial class StewardService
         var t = await _tickets.GetAsync(ticketId);
         if (t is null) return (null, Refuse("no-ticket", $"No ticket {ticketId}."));
         if (t.ProjectKey != projectKey) return (null, Refuse("no-ticket", $"Ticket {ticketId} belongs to {t.ProjectKey}, not {projectKey}."));
+        if (Config(projectKey) is { } cfg && !cfg.StewardCovers(t))
+            return (null, Refuse("not-yours", t.UnderReview
+                ? $"Ticket {ticketId} is under PR review: someone has read its pull request, so it is finished there, by its owner. Leave it alone."
+                : $"Ticket {ticketId} is on {cfg.DisplayName}'s base, not on a feature branch. A steward here works only on tickets "
+                  + "filed on a feature branch; this one, and its pull request, are the owner's. Leave it alone."));
         return (t, null);
     }
 
@@ -293,6 +305,7 @@ public partial class StewardService
         return new StewardReply("started", null, new
         {
             mode = cfg.StewardMode.ToString().ToLowerInvariant(),
+            scope = Scope(cfg),
             // Why this run was owed, checked against the board as it is now: a ticket that was
             // blocked when the reason was written may have been answered since.
             because = still.Count > 0 ? string.Join("; ", still) : "nothing in particular: a look at whether anything is left to file",
@@ -487,7 +500,9 @@ public partial class StewardService
         var cfg = Config(projectKey);
         if (Off(cfg, projectKey) is { } off) return off;
 
-        var all = await _tickets.ListAsync(projectKey, null);
+        // On a feature-branch project the steward sees only the tickets it may act on: a ticket on
+        // the base is the owner's, and listing it would only invite a call refused one by one.
+        var all = (await _tickets.ListAsync(projectKey, null)).Where(cfg!.StewardCovers).ToList();
         var open = all.Where(t => t.Phase != TicketPhase.Done).ToList();
         var waitingOn = _deps is null
             ? new Dictionary<int, List<TicketDependencyService.ResolvedBlocker>>()
@@ -504,6 +519,7 @@ public partial class StewardService
                 title = t.Title,
                 updated = t.UpdatedAt,
                 outcomes = t.PlanUnit is null ? null : $"{t.PlanUnit}: {t.PlanOutcomes}",
+                feature = cfg.StewardOnFeatures ? cfg.FeatureOf(t) : null,
                 waitingOn = waitingOn.TryGetValue(t.Id, out var b) && b.Count > 0 ? b : null,
                 unansweredNotes = unanswered > 0 ? unanswered : (int?)null,
                 blockedIn = t.Phase == TicketPhase.Blocked ? t.PhaseBeforeBlock?.ToString() : null,
@@ -551,6 +567,7 @@ public partial class StewardService
         return new StewardReply("status", null, new
         {
             mode = cfg.StewardMode.ToString().ToLowerInvariant(),
+            scope = Scope(cfg),
             heartbeat = _heartbeat is null ? null : _heartbeat.IsRunning ? "running" : "stopped: nothing is worked until its owner starts it",
             capacity = await CapacityAsync(all),
             limits = new
@@ -914,8 +931,11 @@ public partial class StewardService
     {
         var (cfg, off) = await WritableAsync(projectKey);
         if (cfg is null) return off!;
-        // Propose mode runs every check below and then says what it would have done.
-        if (cfg.StewardMode == StewardMode.Manage)
+        // Propose mode runs every check below and then says what it would have done. A feature-branch
+        // steward in manage runs them too and, where they all hold, marks the ticket ready for the
+        // owner's merge into the feature rather than merging it (ReadyForOwnerAsync).
+        var readyOnly = cfg.StewardOnFeatures && cfg.StewardMode == StewardMode.Manage;
+        if (cfg.StewardMode == StewardMode.Manage && !readyOnly)
             return Refuse("not-in-this-mode", cfg.StewardModeSetting == StewardMode.Full
                 ? $"{cfg.DisplayName} does not deliver by a local merge, so its steward never merges: finishing this ticket is its owner's."
                 : "The mode is manage, which never merges. Only the owner changes the mode.");
@@ -937,7 +957,10 @@ public partial class StewardService
         // project's resolver renumbering a migration that collided - so an owner asked about a
         // stale tip clears a change that is not the one that would merge, and was asked again
         // after every rebase. Rebased first, the question is about the tip that merges.
-        if (change.Behind > 0)
+        // Not for a feature's ticket: the merge into the feature is a merge commit, never a rebase,
+        // and the feature moving under it is every other ticket of the feature landing. A conflict
+        // between them is the merge's to say, and it changes nothing when it does.
+        if (change.Behind > 0 && !cfg.StewardOnFeatures)
             return Refuse("behind", t.IsCatchUp
                 ? $"The slice has moved by {change.Behind} commit(s) since this catch-up was made. Bring it up with steward_rebase - for a catch-up that merges the slice into it, never a rebase - then merge again."
                 : $"The base has moved by {change.Behind} commit(s) since this branch was last rebased. Rebase it, then merge again.");
@@ -953,7 +976,9 @@ public partial class StewardService
 
         // The branch holds everything the base has, so its tip is exactly the tree the merge will
         // make: checking it in its own worktree is checking the result.
-        var checks = cfg.Steward.MergeChecks
+        // Not yet on a feature's ticket: a check runs in one worktree, and the feature's tickets can
+        // span several repos. The owner's merge is the merge there, as it was before the steward.
+        var checks = cfg.StewardOnFeatures ? new List<StewardCheck>() : cfg.Steward.MergeChecks
             .Where(c => c.WhenChanged.Length == 0 || change.Files.Any(f => c.WhenChanged.Any(p =>
                 f.StartsWith(p.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase)))).ToList();
         if (checks.Count > 0)
@@ -1062,6 +1087,11 @@ public partial class StewardService
 
         if (cfg.StewardMode == StewardMode.Propose)
             return Proposed($"merge ticket {ticketId} into the base ({change.Stat}) and close it");
+        if (readyOnly)
+            return await ReadyForOwnerAsync(projectKey, t, cfg.FeatureOf(t)!, change, ct);
+        // A feature-branch steward never reaches a merge of its own: its ceiling is manage.
+        if (cfg.StewardOnFeatures)
+            return Refuse("not-in-this-mode", "A steward on a feature branch does not merge: the owner presses the merge into the feature.");
 
         // One merge at a time per project, from here to the merge commit: two tickets checked side by
         // side would otherwise each find the base where it was and both merge, the second carrying a
@@ -1092,6 +1122,39 @@ public partial class StewardService
         {
             gate.Release();
         }
+    }
+
+    /// <summary>How a feature ticket's ready mark starts on the record; what finds the last one for the same tip.</summary>
+    public const string ReadyMark = "Ready for the merge into";
+
+    /// <summary>
+    /// A feature's ticket that every check of <see cref="MergeAsync"/> passes, on a project whose
+    /// steward does not merge into a feature yet: said on the ticket, where the owner presses the
+    /// merge, and on the record as a call they can read back. Once per branch tip - a second
+    /// steward_merge on the same tip says so and writes nothing.
+    /// </summary>
+    private async Task<StewardReply> ReadyForOwnerAsync(string projectKey, Ticket t, string feature, BranchChange change, CancellationToken ct)
+    {
+        var tip = change.Tip ?? change.ChangeId ?? "unknown";
+        var mark = $"{ReadyMark} {feature} at {tip[..Math.Min(40, tip.Length)]}";
+        var said = await _db.StewardEntries.AsNoTracking()
+            .AnyAsync(e => e.ProjectKey == projectKey && e.Kind == StewardEntryKind.Call && e.TicketId == t.Id && e.Text.StartsWith(mark), ct);
+        var data = new { feature, change = change.Stat, files = change.Files };
+        if (said)
+            return new StewardReply("ready-for-owner", $"Already marked ready for the owner's merge into {feature} at this tip. Nothing more to do on it.", data);
+
+        await _tickets.AddCommentAsync(t.Id,
+            $"Reviewed by the steward: nothing holds this ticket - no flag is the owner's, nothing is unproved. "
+            + $"It is ready for the merge into `{feature}` ({change.Stat}).", AuthorKind.Steward);
+        _db.StewardEntries.Add(new StewardEntry
+        {
+            ProjectKey = projectKey, Kind = StewardEntryKind.Call, TicketId = t.Id,
+            Text = $"{mark}: every check held, so #{t.Id} was left at NeedsReview for the owner's merge.",
+        });
+        await _db.SaveChangesAsync(ct);
+        return new StewardReply("ready-for-owner",
+            $"Every check holds. The ticket is marked ready on the board, and its merge into {feature} is the owner's press: "
+            + "leave it at NeedsReview and go on.", data);
     }
 
     /// <summary>Per project: one merge between its last look at the base and its merge commit. See <see cref="MergeAsync"/>.</summary>
@@ -1348,6 +1411,11 @@ public partial class StewardService
         var (t, no) = await TicketOfAsync(projectKey, ticketId);
         if (t is null) return no!;
         if (string.IsNullOrWhiteSpace(t.Branch)) return Refuse("no-branch", $"Ticket {ticketId} has no branch.");
+        // A feature's ticket reaches its feature by a merge commit, so the feature moving is never a
+        // reason to rewrite it; a conflict with the feature goes back to a worker, who sees the files.
+        if (cfg.StewardOnFeatures)
+            return Refuse("not-in-this-mode", $"Ticket {ticketId} merges into its feature branch by a merge, not a rebase, so there is nothing "
+                + "to rebase here. If it conflicts with the feature, send it back to NeedsImplementation with kind rebase, naming the files.");
         if (t.Phase != TicketPhase.NeedsReview)
             return Refuse("not-ready", $"Ticket {ticketId} is in {t.Phase}. A branch is only rebased from here while it waits at NeedsReview: at any other time a worker may be in it.{await LeftReviewAsync(t)}");
         if (cfg.StewardMode == StewardMode.Propose) return Proposed($"rebase {t.Branch} onto the base");
@@ -1713,6 +1781,11 @@ public partial class StewardService
     {
         var (cfg, off) = await WritableAsync(projectKey);
         if (cfg is null) return off!;
+        // A feature's tickets are the owner's to file - with their story, their feature branch and
+        // their order. There is no agreed slice here for a steward to file against.
+        if (cfg.StewardOnFeatures)
+            return Refuse("not-in-this-mode", $"{cfg.DisplayName}'s steward works on the tickets its owner filed on feature branches; it files none. "
+                + "If one is missing, ask the owner (steward_ask_owner) or put it on their list.");
 
         var title = d.Title?.Trim() ?? "";
         if (title.Length is < 10 or > 110) return Refuse("bad-request", "The title is one line, 10 to 110 characters.");
@@ -1827,6 +1900,8 @@ public partial class StewardService
     {
         var (cfg, off) = await WritableAsync(projectKey);
         if (cfg is null) return off!;
+        if (cfg.StewardOnFeatures)
+            return Refuse("not-in-this-mode", $"{cfg.DisplayName}'s steward works on feature branches, not slices: there is nothing to draft.");
         var p = cfg.Steward.Plan;
         if (!p.Configured) return Refuse("no-plan", "This project has no plan folder to draft into.");
 

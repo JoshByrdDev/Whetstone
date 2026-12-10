@@ -444,7 +444,8 @@ narrowing is enforced in `StewardService`, not asked for in a prompt:
 | The limit | Where |
 |---|---|
 | The mode - `off`, `propose` (says what it would do), `manage` (never merges), `full` | `stewardMode` in the project's machine-local `project.json`; set only from the Steward page. No tool changes it |
-| Full means merging only where a merge is local | `ProjectConfig.StewardMode`: by pull request or TFVC it stops at `manage` however it is set |
+| Full means merging only where a merge is local | `ProjectConfig.StewardMode`: only a slice project merges. A feature-branch steward stops at `manage` however it is set, and its `steward_merge` marks a ticket ready for the owner's merge into the feature (`ReadyForOwnerAsync`) |
+| A feature-branch steward touches only a feature's tickets | `ProjectConfig.StewardCovers`, asked by `TicketOfAsync` for every verb and by the status: a ticket on the base, or under PR review, is refused `not-yours` and wakes no run |
 | A change needs a run, and one run at a time | the `steward:<key>` lease, taken by `steward_begin` |
 | Tickets only against a slice its owner agreed | the spec's status line, read from git **as committed** - nothing a steward can run commits one. The owner can, from the Steward page: a REST route with no tool behind it, that makes the same commit |
 | A slice is released when its owner says so | `StewardUnit.ReleasedAt`, set by a REST route with no tool behind it, and refused while an outcome is not done or a note that is something to do is not ticked off. The same press is the merge of the slice's branch into the local base, which the board makes and never pushes |
@@ -490,9 +491,20 @@ is the prompt's rule alone - the same gap, for the same reason, as the local-onl
 | What only that repo makes worth holding a merge for | `data/projects/<key>/steward-flags.ps1`, which like `guard.ps1` can only add a reason to wait |
 | The order of work and the judgment behind it | `data/projects/<key>/skills/steward/skill.md` (template: `data/skill-templates/steward/skill.md`) |
 
-**Slices are the top level: there is no plan around them** (`docs/slice-branches.md`). A steward
-exists only where a slice's branch merges on this machine (`ProjectConfig.SliceBranchesOn`:
-`mergeInsteadOfPr`, not TFVC, one repo) - anywhere else its mode reads `off` however it is set.
+**A steward comes in two shapes, and the code says which** (`scope` in its begin and status). In
+**slices** where a slice's branch merges on this machine (`ProjectConfig.SliceBranchesOn`:
+`mergeInsteadOfPr`, not TFVC, one repo), and on **features** where a project delivers by pull
+request and lets a feature's tickets merge into the feature's branch (`StewardOnFeatures`:
+`mergeIntoFeatureBranches`, git, one repo or several). Anywhere else its mode reads `off` however it
+is set. A feature-branch steward works only the tickets filed on a feature (`StewardCovers`): it
+passes their gates, answers their blocks, sends work back and reviews it, and files, drafts,
+rebases and merges nothing - the merge into the feature, the whole-feature review and the pull
+request into the base stay the owner's. What it reads of a ticket on a project of several repos
+spans every repo the branch has commits in, each path named with its repo first
+(`TicketGitService.Steward`). Its rules are the prompt's rule 10 and the skill's **Feature
+branches** section, a pipeline rule in every copy.
+
+**Slices are the top level of a slice project: there is no plan around them** (`docs/slice-branches.md`).
 A slice is numbered for good by its number alone (`Ticket.PlanUnit`, `StewardOutcome.Unit`), an
 idea, a draft or an agreed spec in the `steward.slices` folder, built on `slice/<NN>-<name>` and
 released into the local base. What it keeps across slices is `steward.conventions`, the owner's

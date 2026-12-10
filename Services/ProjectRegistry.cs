@@ -527,13 +527,51 @@ public class ProjectConfig
     /// <summary>
     /// What this project's steward may do, after the limits the project itself imposes.
     /// <para>
-    /// A steward works only in slices with a branch each (<see cref="SliceBranchesOn"/>), so a
-    /// project delivered by pull request, on TFVC, or of several repos has none, whatever it is set to:
-    /// a slice branch is local and the fleet never pushes, TFVC's one writer is the human, and a
-    /// merge's checks read one worktree against one base (docs/multi-repo-plan.md).
+    /// A steward works in one of two shapes. In slices with a branch each (<see cref="SliceBranchesOn"/>)
+    /// it is everything its setting says. On a project that delivers by pull request and lets a
+    /// feature's tickets merge into the feature's branch (<see cref="StewardOnFeatures"/>) it works
+    /// only on those tickets (<see cref="StewardCovers"/>), and for now never merges: it stops at
+    /// <see cref="Models.StewardMode.Manage"/> however it is set - passing gates, answering blocked
+    /// tickets and sending work back, while the merge into the feature stays the owner's press.
+    /// Anywhere else - by pull request with no feature merges, TFVC - there is no steward.
     /// </para>
     /// </summary>
-    public StewardMode StewardMode => SliceBranchesOn ? StewardModeSetting : Models.StewardMode.Off;
+    public StewardMode StewardMode =>
+        SliceBranchesOn ? StewardModeSetting
+        : StewardOnFeatures ? (StewardModeSetting > Models.StewardMode.Manage ? Models.StewardMode.Manage : StewardModeSetting)
+        : Models.StewardMode.Off;
+
+    /// <summary>
+    /// Whether this project's steward is the feature-branch kind: a git project that raises pull
+    /// requests and merges a feature's tickets into the feature's own branch (<see cref="FeatureMergeOn"/>).
+    /// A project of several repos can have one, because nothing it does reads one repo alone. The
+    /// pull request from the feature into the base is never its: that is the owner's, as is every
+    /// ticket on the base.
+    /// </summary>
+    public bool StewardOnFeatures => FeatureMergeOn && !SliceBranchesOn;
+
+    /// <summary>
+    /// Whether the steward may act on <paramref name="t"/> at all. Every ticket of a slice project;
+    /// on a feature-branch project only a ticket filed on a feature branch of its own, and not one
+    /// under PR review, which is finished through its pull request.
+    /// </summary>
+    public bool StewardCovers(Models.Ticket t) =>
+        !StewardOnFeatures || (FeatureOf(t) is not null && !t.UnderReview);
+
+    /// <summary>
+    /// The feature branch <paramref name="t"/> was filed on, or null when it is on the project's base -
+    /// read from the ticket alone (<see cref="Models.Ticket.BaseBranch"/>), so a ticket with no branch
+    /// yet, at its plan's gate, is placed as well as a finished one. A base that names the project's
+    /// own, or any of its repos' own, is not a feature.
+    /// </summary>
+    public string? FeatureOf(Models.Ticket t)
+    {
+        var own = t.BaseBranch?.Trim();
+        if (string.IsNullOrEmpty(own)) return null;
+        var projectBase = string.IsNullOrWhiteSpace(BaseBranch) ? "main" : BaseBranch.Trim();
+        if (string.Equals(own, projectBase, StringComparison.Ordinal)) return null;
+        return Repos.Any(r => string.Equals(r.BaseBranch, own, StringComparison.Ordinal)) ? null : own;
+    }
 
     /// <summary>
     /// Which external issue tracker this project's tickets link to, and the credentials for it.

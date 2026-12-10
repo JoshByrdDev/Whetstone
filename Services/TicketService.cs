@@ -1477,7 +1477,7 @@ public class TicketService
 
         // The two arrivals a project's steward exists to answer: finished work to sign off, and a
         // question somebody has to settle. Not its own moves - a run does not owe itself another.
-        if (actor != TransitionActor.Steward && to is TicketPhase.NeedsReview or TicketPhase.Blocked)
+        if (actor != TransitionActor.Steward && to is TicketPhase.NeedsReview or TicketPhase.Blocked && StewardCovers(t))
             await StewardDue.MarkAsync(_db, t.ProjectKey,
                 to == TicketPhase.NeedsReview ? $"#{t.Id} is ready for review" : $"#{t.Id} is blocked");
 
@@ -1545,8 +1545,11 @@ public class TicketService
             // Stopped at a gate by a hand-off: the project's steward, if it has one, can pass it in
             // the owner's place. Marked only once the skip has been ruled out, so a ticket that
             // went straight through never owes a run.
-            await StewardDue.MarkAsync(_db, t.ProjectKey, $"#{t.Id} waits at its {GateName(to)} gate");
-            await _db.SaveChangesAsync();
+            if (StewardCovers(t))
+            {
+                await StewardDue.MarkAsync(_db, t.ProjectKey, $"#{t.Id} waits at its {GateName(to)} gate");
+                await _db.SaveChangesAsync();
+            }
 
             // Held by the plan rather than by the ticket's setting. Said in the trail as well as on
             // the drawer, because a ticket with speculation review switched off sitting at the gate
@@ -1830,6 +1833,18 @@ public class TicketService
         TicketPhase.NeedsImplementationReview => t.RequiresImplementationReview,
         _ => true,  // notably NeedsReview: the final sign-off is the owner's - a person's, or their steward's - and never skipped.
     };
+
+    /// <summary>
+    /// Whether this ticket's arrival is news to its project's steward: every ticket of a slice
+    /// project, and on a feature-branch project only one on a feature (<see cref="ProjectConfig.StewardCovers"/>) -
+    /// a run started for a ticket on the base would find nothing it may touch. Yes when the project
+    /// cannot be read, as before there was a difference.
+    /// </summary>
+    private bool StewardCovers(Ticket t)
+    {
+        try { return _registry?.GetProjectConfig(t.ProjectKey).StewardCovers(t) ?? true; }
+        catch { return true; }
+    }
 
     private static string GateName(TicketPhase gate) => gate switch
     {
