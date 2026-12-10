@@ -25,8 +25,12 @@ namespace Whetstone.Services;
 /// machine's load. A real failure in the re-run is the ticket's; slow again is the busy machine's, as
 /// before. Without it, a test that is slow on every busy merge put every such merge to the owner,
 /// and only a fix on the base - which no ticket of one slice can make - stopped the questions.</param>
+/// <param name="Repo">On a project of several repos, the folder of the one repo the check runs in
+/// (<c>alpha-api</c>); its <c>whenChanged</c> paths then name that repo first, as every path across a
+/// ticket does. Empty on a project of one. A check of a project of several that names no repo cannot
+/// be run, because there is no tree of the whole project to run it in.</param>
 public record StewardCheck(string Name, string Run, string[] WhenChanged, string MachineFault, int TimeoutMinutes,
-    string SlowFault = "", string RerunSlow = "");
+    string SlowFault = "", string RerunSlow = "", string Repo = "");
 
 /// <summary>
 /// Where a project keeps its slices, and how to read them (docs/slice-branches.md, section 1).
@@ -238,7 +242,7 @@ public class StewardConfig
             var name = Str(c, "name");
             checks.Add(new StewardCheck(name.Length > 0 ? name : run, run, StrArray(c, "whenChanged"),
                 Pattern(c, "machineFault", ""), Int(c, "timeoutMinutes", 15, 1, 120), Pattern(c, "slowFault", ""),
-                Str(c, "rerunSlow")));
+                Str(c, "rerunSlow"), Str(c, "repo")));
         }
         return checks.ToArray();
     }

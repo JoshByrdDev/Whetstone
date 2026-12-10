@@ -383,14 +383,8 @@ public static class GitEndpoints
             // whole branch is filed straight into the queue, to run before the pull request is raised.
             if (result.MovedToDone)
             {
-                var filed = await featureReview.AfterMergeAsync(t.ProjectKey, result.BaseBranch, ct);
-                if (filed is { Created: true, TicketId: { } reviewId })
-                {
-                    await tickets.AddCommentAsync(id,
-                        $"Every ticket on `{result.BaseBranch}` is now merged, so #{reviewId} was filed and queued: a review of the whole "
-                        + "feature branch against the base, to run before its pull request is raised.", AuthorKind.System);
+                if (await featureReview.AfterTicketMergedAsync(id, t.ProjectKey, result.BaseBranch, ct) is { } reviewId)
                     result = result with { FeatureReviewTicketId = reviewId };
-                }
             }
 
             return Results.Ok(result);

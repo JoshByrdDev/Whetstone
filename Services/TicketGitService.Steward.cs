@@ -804,10 +804,33 @@ public partial class TicketGitService
     /// its branch is moved to it. <paramref name="label"/> names the tree's folder, so one left by a
     /// run that never gave it back is the one the next check of that branch clears.
     /// </summary>
-    public async Task<CheckTree> CheckTreeAtAsync(string projectKey, string label, string sha, CancellationToken ct = default)
+    public Task<CheckTree> CheckTreeAtAsync(string projectKey, string label, string sha, CancellationToken ct = default)
+    {
+        var (cfg, repo, _) = HubOf(projectKey);
+        return CheckTreeInAsync(cfg, repo, "", cfg.WorktreeCopyFiles, cfg.WorktreeSetup, label, sha, ct);
+    }
+
+    /// <summary>
+    /// The same tree in one repo of a project of several, named by its folder, at a commit no branch
+    /// points at yet - a feature merge's commit in that repo, checked before it is pushed. Made ready
+    /// with that repo's own <c>worktreeCopyFiles</c> and <c>worktreeSetup</c>, as a worker's is.
+    /// On a project of one, an empty <paramref name="repoDir"/> names its one repo.
+    /// </summary>
+    public Task<CheckTree> RepoCheckTreeAtAsync(string projectKey, string repoDir, string label, string sha, CancellationToken ct = default)
+    {
+        var cfg = _registry.GetProjectConfig(projectKey);
+        if (!cfg.IsMultiRepo) return CheckTreeAtAsync(projectKey, label, sha, ct);
+        var member = cfg.Repos.FirstOrDefault(m => string.Equals(m.Dir, repoDir, StringComparison.OrdinalIgnoreCase));
+        if (member is null)
+            return Task.FromResult(new CheckTree(null, () => Task.CompletedTask, $"{cfg.DisplayName} has no repo named '{repoDir}'."));
+        return CheckTreeInAsync(cfg, member.HubPath(cfg.ProjectPath ?? ""), member.Dir, member.WorktreeCopyFiles, member.WorktreeSetup,
+            $"{member.Dir}-{label}", sha, ct);
+    }
+
+    private async Task<CheckTree> CheckTreeInAsync(ProjectConfig cfg, string repo, string repoDir, IReadOnlyList<string> copyFiles,
+        IReadOnlyList<string> setup, string label, string sha, CancellationToken ct)
     {
         static Task None() => Task.CompletedTask;
-        var (cfg, repo, _) = HubOf(projectKey);
         if (!IsGitRepo(repo)) return new(null, None, $"There is no git repo at '{repo}'.");
         var root = cfg.ResolvedWorktreeRoot;
         if (string.IsNullOrWhiteSpace(root)) return new(null, None, $"{cfg.DisplayName} has no worktree root.");
@@ -822,7 +845,7 @@ public partial class TicketGitService
 
         Task Release() => Task.Run(() => DropCheckTree(repo, dir));
 
-        foreach (var rel in cfg.WorktreeCopyFiles.Where(f => !string.IsNullOrWhiteSpace(f)))
+        foreach (var rel in copyFiles.Where(f => !string.IsNullOrWhiteSpace(f)))
         {
             try { CopyInto(Path.Combine(repo, rel.Trim()), Path.Combine(dir, rel.Trim())); }
             catch (Exception ex) { _log.LogWarning(ex, "Could not copy {File} into the check tree {Dir}", rel, dir); }
@@ -833,7 +856,7 @@ public partial class TicketGitService
         // the board host, which has never been the slow machine, so the ceiling alone stands here.
         var minutes = _registry.GetGlobalConfig().TryGetValue("worktreeSetupTimeoutMinutes", out var m)
             && m.ValueKind == System.Text.Json.JsonValueKind.Number && m.TryGetDouble(out var mm) && mm > 0 ? mm : 60;
-        foreach (var cmd in cfg.WorktreeSetup.Where(c => !string.IsNullOrWhiteSpace(c)))
+        foreach (var cmd in setup.Where(c => !string.IsNullOrWhiteSpace(c)))
         {
             var run = await RunCheckAsync(dir, cmd, TimeSpan.FromMinutes(minutes), ct: ct);
             if (run.Ok) continue;

@@ -92,6 +92,8 @@ public partial class StewardService
     private readonly NotificationSender? _notify;
     private readonly HeartbeatManager? _heartbeat;
     private readonly CapacitySnapshot? _capacity;
+    /// <summary>Files the whole-feature review after a feature's last ticket merges. Null in tests that do not need it.</summary>
+    private readonly FeatureReview? _featureReview;
 
     private OwnerTaskService? _ownerTasks;
     /// <summary>The owner's to-do list, over this service's own context, so a note and its item save together.</summary>
@@ -99,9 +101,10 @@ public partial class StewardService
 
     public StewardService(DashboardDbContext db, TicketService tickets, ProjectRegistry registry, IStewardGit git,
         ResourceLeaseService leases, TicketDependencyService? deps = null, IStewardProjectFlags? projectFlags = null,
-        NotificationSender? notify = null, HeartbeatManager? heartbeat = null, CapacitySnapshot? capacity = null)
-        => (_db, _tickets, _registry, _git, _leases, _deps, _projectFlags, _notify, _heartbeat, _capacity)
-         = (db, tickets, registry, git, leases, deps, projectFlags, notify, heartbeat, capacity);
+        NotificationSender? notify = null, HeartbeatManager? heartbeat = null, CapacitySnapshot? capacity = null,
+        FeatureReview? featureReview = null)
+        => (_db, _tickets, _registry, _git, _leases, _deps, _projectFlags, _notify, _heartbeat, _capacity, _featureReview)
+         = (db, tickets, registry, git, leases, deps, projectFlags, notify, heartbeat, capacity, featureReview);
 
     public static string LeaseKey(string projectKey) => $"steward:{projectKey}";
 
@@ -974,11 +977,14 @@ public partial class StewardService
         if (flags.Where(f => f.Blocks).ToList() is { Count: > 0 } blocking)
             return Refuse("not-proved", "The work is not proved yet. Send it back saying exactly what each of these says.", blocking);
 
+        // A feature's ticket goes into its feature by a merge commit pushed to origin, checked as
+        // that commit before the push (MergeFeatureTicketAsync).
+        if (cfg.StewardOnFeatures)
+            return await MergeFeatureTicketAsync(projectKey, cfg, t, change, readyOnly, ct);
+
         // The branch holds everything the base has, so its tip is exactly the tree the merge will
         // make: checking it in its own worktree is checking the result.
-        // Not yet on a feature's ticket: a check runs in one worktree, and the feature's tickets can
-        // span several repos. The owner's merge is the merge there, as it was before the steward.
-        var checks = cfg.StewardOnFeatures ? new List<StewardCheck>() : cfg.Steward.MergeChecks
+        var checks = cfg.Steward.MergeChecks
             .Where(c => c.WhenChanged.Length == 0 || change.Files.Any(f => c.WhenChanged.Any(p =>
                 f.StartsWith(p.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase)))).ToList();
         if (checks.Count > 0)
@@ -1004,47 +1010,7 @@ public partial class StewardService
             // three-dot from the tip, a base that moves while the check runs changes nothing.
             var env = new Dictionary<string, string> { [BaseRefVariable] = change.BaseRef };
 
-            async Task<StewardReply?> VerdictAsync(StewardCheck c, CheckRun run)
-            {
-                if (run.Ok)
-                {
-                    // Passed only once its slow tests ran on their own: merged, and said so on the
-                    // record, so a test that is slow on every busy merge is still seen - by its name.
-                    if (run.RanAlone is { Count: > 0 } alone)
-                    {
-                        _db.StewardEntries.Add(new StewardEntry
-                        {
-                            ProjectKey = projectKey, Kind = StewardEntryKind.Call, TicketId = t.Id,
-                            Text = $"Merge check '{c.Name}' failed only on tests that ran out of their own time under load "
-                                   + $"({string.Join(", ", alone)}); run again on their own, they passed, so the check holds.",
-                        });
-                        await _db.SaveChangesAsync(ct);
-                    }
-                    return null;
-                }
-                // The command never got as far as checking anything. That is the machine, not the ticket.
-                if (c.MachineFault.Length > 0 && Regex.IsMatch(run.Output, c.MachineFault, RegexOptions.IgnoreCase))
-                    return Refuse("check-could-not-run",
-                        $"'{c.Name}' did not get as far as checking anything, so nothing is proved either way. Leave the ticket at NeedsReview and ask the owner once: this is the machine's to fix, not the ticket's.",
-                        new { check = c.Name, output = run.Output });
-                // Out of time with nothing failing in what it printed: proof of a slow machine, not
-                // of a broken ticket. A check that is slow because many workers share the machine
-                // is retried, and only when it runs out again on the same tip is it the owner's.
-                if (run.TimedOut && (run.Failures?.Count ?? 0) == 0)
-                    return await TimedOutAsync(projectKey, t, change, c, run, false, ct);
-                // Every failing test failed only by running out of its own time: the same busy
-                // machine, seen one test at a time. Counted with the whole check running out.
-                if (c.SlowFault.Length > 0 && CheckFailures.OnlySlow(run.Failures, c.SlowFault))
-                    return await TimedOutAsync(projectKey, t, change, c, run, true, ct);
-                await RecordCheckFailedAsync(projectKey, t, change, c, run, ct);
-                return Refuse("check-failed",
-                    run.TimedOut ? $"'{c.Name}' did not finish in {c.TimeoutMinutes} minutes on the merged result, and what it printed before then "
-                                   + "names failures. Send it back to NeedsImplementation with this: 'failing' is every line in the whole output "
-                                   + "that names a failure, 'output' is how it ended."
-                                 : $"'{c.Name}' fails on the merged result. Send it back to NeedsImplementation with this: "
-                                   + "'failing' is every line in the whole output that names a failure, 'output' is how it ended.",
-                    new { check = c.Name, failing = run.Failures ?? Array.Empty<string>(), output = run.Output });
-            }
+            Task<StewardReply?> VerdictAsync(StewardCheck c, CheckRun run) => CheckVerdictAsync(projectKey, t, change, c, run, ct);
 
             try
             {
@@ -1087,11 +1053,6 @@ public partial class StewardService
 
         if (cfg.StewardMode == StewardMode.Propose)
             return Proposed($"merge ticket {ticketId} into the base ({change.Stat}) and close it");
-        if (readyOnly)
-            return await ReadyForOwnerAsync(projectKey, t, cfg.FeatureOf(t)!, change, ct);
-        // A feature-branch steward never reaches a merge of its own: its ceiling is manage.
-        if (cfg.StewardOnFeatures)
-            return Refuse("not-in-this-mode", "A steward on a feature branch does not merge: the owner presses the merge into the feature.");
 
         // One merge at a time per project, from here to the merge commit: two tickets checked side by
         // side would otherwise each find the base where it was and both merge, the second carrying a
@@ -1122,6 +1083,165 @@ public partial class StewardService
         {
             gate.Release();
         }
+    }
+
+    /// <summary>
+    /// What one merge check's run says about a ticket: null when it holds, otherwise the answer -
+    /// the machine's (could not run, ran out of time with nothing failing) or the ticket's (failed).
+    /// Every merge's checks are judged here, a slice ticket's and a feature ticket's alike.
+    /// </summary>
+    private async Task<StewardReply?> CheckVerdictAsync(string projectKey, Ticket t, BranchChange change, StewardCheck c, CheckRun run,
+        CancellationToken ct)
+        {
+            if (run.Ok)
+            {
+                // Passed only once its slow tests ran on their own: merged, and said so on the
+                // record, so a test that is slow on every busy merge is still seen - by its name.
+                if (run.RanAlone is { Count: > 0 } alone)
+                {
+                    _db.StewardEntries.Add(new StewardEntry
+                    {
+                        ProjectKey = projectKey, Kind = StewardEntryKind.Call, TicketId = t.Id,
+                        Text = $"Merge check '{c.Name}' failed only on tests that ran out of their own time under load "
+                               + $"({string.Join(", ", alone)}); run again on their own, they passed, so the check holds.",
+                    });
+                    await _db.SaveChangesAsync(ct);
+                }
+                return null;
+            }
+            // The command never got as far as checking anything. That is the machine, not the ticket.
+            if (c.MachineFault.Length > 0 && Regex.IsMatch(run.Output, c.MachineFault, RegexOptions.IgnoreCase))
+                return Refuse("check-could-not-run",
+                    $"'{c.Name}' did not get as far as checking anything, so nothing is proved either way. Leave the ticket at NeedsReview and ask the owner once: this is the machine's to fix, not the ticket's.",
+                    new { check = c.Name, output = run.Output });
+            // Out of time with nothing failing in what it printed: proof of a slow machine, not
+            // of a broken ticket. A check that is slow because many workers share the machine
+            // is retried, and only when it runs out again on the same tip is it the owner's.
+            if (run.TimedOut && (run.Failures?.Count ?? 0) == 0)
+                return await TimedOutAsync(projectKey, t, change, c, run, false, ct);
+            // Every failing test failed only by running out of its own time: the same busy
+            // machine, seen one test at a time. Counted with the whole check running out.
+            if (c.SlowFault.Length > 0 && CheckFailures.OnlySlow(run.Failures, c.SlowFault))
+                return await TimedOutAsync(projectKey, t, change, c, run, true, ct);
+            await RecordCheckFailedAsync(projectKey, t, change, c, run, ct);
+            return Refuse("check-failed",
+                run.TimedOut ? $"'{c.Name}' did not finish in {c.TimeoutMinutes} minutes on the merged result, and what it printed before then "
+                               + "names failures. Send it back to NeedsImplementation with this: 'failing' is every line in the whole output "
+                               + "that names a failure, 'output' is how it ended."
+                             : $"'{c.Name}' fails on the merged result. Send it back to NeedsImplementation with this: "
+                               + "'failing' is every line in the whole output that names a failure, 'output' is how it ended.",
+                new { check = c.Name, failing = run.Failures ?? Array.Empty<string>(), output = run.Output });
+        }
+
+    /// <summary>
+    /// A feature ticket that passed its review and flags, into its feature branch. The board's own
+    /// feature merge (<see cref="TicketGitService.MergeIntoFeatureBaseAsync(string, string, string?, string?, Func{IReadOnlyList{FeatureMergeCommit}, Task{bool}}?, CancellationToken)"/>)
+    /// writes a merge commit in every repo the ticket touched against origin's feature, fresh;
+    /// before any is pushed the project's merge checks run on those commits, each in its own repo;
+    /// and only then is each pushed - a plain push, which origin takes only as a fast-forward, so
+    /// what was checked is exactly what lands, and a feature that moved meanwhile is "behind" and
+    /// merged again onto where it is. In manage and propose nothing is pushed: every check runs,
+    /// and the ticket is marked ready for the owner's merge, or the merge is said.
+    /// <para>
+    /// No lock is held across the checks: the push is the lock. Two tickets of one feature checked
+    /// side by side each push only onto the commit they checked against, so the second is refused
+    /// and checked again on top of the first.
+    /// </para>
+    /// </summary>
+    private async Task<StewardReply> MergeFeatureTicketAsync(string projectKey, ProjectConfig cfg, Ticket t, BranchChange change,
+        bool readyOnly, CancellationToken ct)
+    {
+        var feature = cfg.FeatureOf(t)!;
+        var checks = cfg.Steward.MergeChecks
+            .Where(c => c.WhenChanged.Length == 0 || change.Files.Any(f => c.WhenChanged.Any(p =>
+                f.StartsWith(p.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase)))).ToList();
+        if (cfg.IsMultiRepo)
+        {
+            // A check runs in one repo's tree, and a project of several has no tree of the whole.
+            if (checks.FirstOrDefault(c => c.Repo.Length == 0) is { } whole)
+                return Refuse("check-could-not-run",
+                    $"Merge check '{whole.Name}' names no repo, and {cfg.DisplayName} is several repos, so there is no tree to run it in and "
+                    + "nothing is proved either way. Leave the ticket at NeedsReview and ask the owner once to give the check its repo.",
+                    new { check = whole.Name });
+            checks = checks.Where(c => change.Files.Any(f => f.StartsWith(c.Repo + "/", StringComparison.OrdinalIgnoreCase))).ToList();
+        }
+
+        StewardReply? held = null;
+        async Task<bool> BeforePushAsync(IReadOnlyList<FeatureMergeCommit> commits)
+        {
+            foreach (var c in checks)
+            {
+                var commit = cfg.IsMultiRepo
+                    ? commits.FirstOrDefault(m => string.Equals(m.Dir, c.Repo, StringComparison.OrdinalIgnoreCase))
+                    : commits.FirstOrDefault();
+                if (commit is null) continue; // the merge brings nothing new into that repo
+                var tree = await _git.RepoCheckTreeAtAsync(projectKey, commit.Dir, t.Branch!, commit.Sha, ct);
+                if (tree.Dir is null)
+                {
+                    held = Refuse("check-could-not-run",
+                        $"A tree at the merge into {feature} could not be made to run '{c.Name}' in, so nothing is proved either way. "
+                        + "Leave the ticket at NeedsReview and ask the owner once: this is the machine's to fix, not the ticket's.",
+                        new { check = c.Name, output = tree.Error });
+                    return false;
+                }
+                try
+                {
+                    // What the check is checking against: origin's feature, which the commit merges into.
+                    var env = new Dictionary<string, string> { [BaseRefVariable] = commit.BaseRef };
+                    if (await CheckVerdictAsync(projectKey, t, change, c, await _git.RunMergeCheckAsync(tree.Dir, c, env, ct), ct) is { } verdict)
+                    {
+                        held = verdict;
+                        return false;
+                    }
+                }
+                finally { await tree.Release(); }
+            }
+            if (readyOnly || cfg.StewardMode == StewardMode.Propose) return false;
+            // The checks can outlast the run that asked for them (StewardMerges). A change needs a run.
+            if (!await RunOpenAsync(projectKey))
+            {
+                held = Refuse("no-run", $"The run ended while ticket {t.Id} was being checked, so it was not merged. Begin a run and merge it again.");
+                return false;
+            }
+            return true;
+        }
+
+        var r = await _git.MergeIntoFeatureAsync(projectKey, t.Branch!, $"{t.Title} (#{t.Id})", BeforePushAsync, ct);
+        if (held is not null) return held;
+        if (r.Held)
+            return cfg.StewardMode == StewardMode.Propose
+                ? Proposed($"merge ticket {t.Id} into {feature} ({change.Stat}), push it there, and close it")
+                : await ReadyForOwnerAsync(projectKey, t, feature, change, ct);
+        if (!r.Ok)
+        {
+            var clashing = r.Repos.Where(x => x.Outcome == "conflict").ToList();
+            if (clashing.Count > 0)
+                return Refuse("conflict",
+                    $"The merge into {feature} conflicts, and nothing was pushed. Send it back to NeedsImplementation naming these files - "
+                    + "with kind rebase when the review otherwise holds.",
+                    clashing.SelectMany(x => x.ConflictedFiles.Select(f => x.Dir.Length > 0 ? $"{x.Dir}/{f}" : f)).ToList());
+            if (r.Repos.Any(x => x.Outcome == "merged"))
+                return Refuse("partly-merged",
+                    $"{r.Error} Call steward_merge for this ticket again: the repos that landed answer as already merged, and the rest are merged then.",
+                    r.Repos.Select(x => new { x.Dir, x.Outcome }));
+            if (r.Repos.Any(x => x.Outcome == "not-pushed"))
+                return Refuse("behind",
+                    $"Origin's {feature} moved while this was checked - another ticket of the feature landed - so nothing was pushed. "
+                    + "Call steward_merge again: it merges onto where the feature is now, and checks that. Never rebase a feature's ticket.",
+                    new { error = r.Error });
+            return Refuse("refused", r.Error ?? "The merge was refused.");
+        }
+
+        var sha = r.MergeSha?[..Math.Min(7, r.MergeSha.Length)];
+        await _tickets.SetMergedAsync(t.Id, r.MergeSha);
+        await _tickets.TransitionAsync(t.Id, TicketPhase.Done, $"Merged into {feature} and pushed, at {sha}", TransitionActor.Steward);
+        var review = _featureReview is null ? null : await _featureReview.AfterTicketMergedAsync(t.Id, projectKey, feature, ct);
+        return new StewardReply("merged", null, new
+        {
+            into = feature, commit = sha, pushed = true, closed = true,
+            repos = r.Repos.Select(x => new { x.Dir, x.Outcome, note = x.LocalNote }),
+            featureReview = review,
+        });
     }
 
     /// <summary>How a feature ticket's ready mark starts on the record; what finds the last one for the same tip.</summary>

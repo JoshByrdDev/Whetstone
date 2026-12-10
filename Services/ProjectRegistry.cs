@@ -530,16 +530,14 @@ public class ProjectConfig
     /// A steward works in one of two shapes. In slices with a branch each (<see cref="SliceBranchesOn"/>)
     /// it is everything its setting says. On a project that delivers by pull request and lets a
     /// feature's tickets merge into the feature's branch (<see cref="StewardOnFeatures"/>) it works
-    /// only on those tickets (<see cref="StewardCovers"/>), and for now never merges: it stops at
-    /// <see cref="Models.StewardMode.Manage"/> however it is set - passing gates, answering blocked
-    /// tickets and sending work back, while the merge into the feature stays the owner's press.
+    /// only on those tickets (<see cref="StewardCovers"/>): in full it merges each into its feature
+    /// and pushes that merge, as the owner's press does, and in manage it marks each ready for that
+    /// press instead. The pull request from the feature into the base is never its.
     /// Anywhere else - by pull request with no feature merges, TFVC - there is no steward.
     /// </para>
     /// </summary>
     public StewardMode StewardMode =>
-        SliceBranchesOn ? StewardModeSetting
-        : StewardOnFeatures ? (StewardModeSetting > Models.StewardMode.Manage ? Models.StewardMode.Manage : StewardModeSetting)
-        : Models.StewardMode.Off;
+        SliceBranchesOn || StewardOnFeatures ? StewardModeSetting : Models.StewardMode.Off;
 
     /// <summary>
     /// Whether this project's steward is the feature-branch kind: a git project that raises pull

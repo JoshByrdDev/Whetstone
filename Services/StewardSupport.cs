@@ -24,6 +24,14 @@ public interface IStewardGit
     Task<bool> WorktreeAtTipAsync(string projectKey, string worktree, string branch, CancellationToken ct = default);
     Task<CheckRun> RunCheckAsync(string dir, string command, TimeSpan timeout, IReadOnlyDictionary<string, string>? env = null, CancellationToken ct = default);
     Task<CheckTree> CheckTreeAsync(string projectKey, string branch, CancellationToken ct = default);
+    /// <summary>A check tree in one repo of a project (its folder; empty on a project of one) at a commit no branch points at yet.</summary>
+    Task<CheckTree> RepoCheckTreeAtAsync(string projectKey, string repoDir, string label, string sha, CancellationToken ct = default);
+    /// <summary>
+    /// A feature ticket merged into its feature branch and pushed (<see cref="TicketGitService.MergeIntoFeatureBaseAsync(string, string, string?, string?, Func{IReadOnlyList{FeatureMergeCommit}, Task{bool}}?, CancellationToken)"/>),
+    /// <paramref name="beforePush"/> handed the merge commits first and able to stop it.
+    /// </summary>
+    Task<FeatureMergeResult> MergeIntoFeatureAsync(string projectKey, string branch, string? title,
+        Func<IReadOnlyList<FeatureMergeCommit>, Task<bool>>? beforePush, CancellationToken ct = default);
     Task<MergeResult> MergeAsync(string projectKey, string branch, string? title, string? description, CancellationToken ct = default);
     Task<RebaseResult> RebaseAsync(string projectKey, string branch, CancellationToken ct = default);
     /// <summary>A catch-up's rebase: its slice merged into it, never a rebase (<see cref="Models.Ticket.CatchUpFrom"/>).</summary>

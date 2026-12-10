@@ -193,6 +193,31 @@ public class FeatureBranchMergeTests : IDisposable
         Assert.Contains("checked out", web.LocalNote);
     }
 
+    // ---- the hook between the merge commits and their push (what the steward checks) ----------------
+
+    [Fact]
+    public async Task A_hook_that_declines_pushes_nothing_and_one_that_accepts_pushes_exactly_what_it_saw()
+    {
+        OnBranch("alpha-web", Fix, "web.txt", "W: the fix");
+        var before = Out(Origin("alpha-web"), "rev-parse", $"refs/heads/{Feature}");
+
+        IReadOnlyList<FeatureMergeCommit>? seen = null;
+        var held = await _svc.MergeIntoFeatureBaseAsync("alpha", Fix, null, null, c => { seen = c; return Task.FromResult(false); });
+        Assert.False(held.Ok);
+        Assert.True(held.Held);
+        Assert.Equal(before, Out(Origin("alpha-web"), "rev-parse", $"refs/heads/{Feature}"));
+        // Only the repo the ticket changed has a merge commit, and it merges into origin's feature.
+        var web = Assert.Single(seen!);
+        Assert.Equal("alpha-web", web.Dir);
+        Assert.Equal($"origin/{Feature}", web.BaseRef);
+        Assert.Equal(before, Out(Hub("alpha-web"), "rev-parse", $"{web.Sha}^1"));
+
+        string? checkedSha = null;
+        var merged = await _svc.MergeIntoFeatureBaseAsync("alpha", Fix, null, null, c => { checkedSha = c.Single().Sha; return Task.FromResult(true); });
+        Assert.True(merged.Ok, merged.Error);
+        Assert.Equal(checkedSha, Out(Origin("alpha-web"), "rev-parse", $"refs/heads/{Feature}"));
+    }
+
     // ---- what a feature-branch steward reads of a ticket across repos (TicketGitService.Steward) ---
 
     [Fact]

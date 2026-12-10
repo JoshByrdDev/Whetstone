@@ -135,6 +135,9 @@ public class StewardTools
         "and a later run merges it again; 'check-could-not-run' - the machine, not the ticket (including a second time-out on " +
         "the same tip): leave it at review and ask the owner once; 'conflict' - send it back to NeedsImplementation " +
         "naming the files; 'not-in-this-mode' - merging is not yours here. None of them means look for another way. " +
+        "On a feature-branch project (scope features) it merges into the ticket's feature branch and the board pushes that merge; " +
+        "there 'behind' means call merge again (never rebase), 'partly-merged' means call it again to finish, and in manage " +
+        "'ready-for-owner' means every check held and the owner presses the merge. " +
         "'checking' is not a refusal: the project's own checks can run for minutes and a call cannot wait that long, so the " +
         "merge carries on without you. Call merge for the same ticket again until it answers with one of the others - each " +
         "call joins the same merge - and do not end the run, rebase the ticket or ask the owner about it while it is checking.")]

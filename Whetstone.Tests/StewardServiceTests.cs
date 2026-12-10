@@ -2796,6 +2796,43 @@ public partial class StewardServiceTests : IDisposable
             return Task.FromResult(new CheckTree(dir, () => { CheckTreesReleased++; return Task.CompletedTask; }, null));
         }
 
+        public Task<CheckTree> RepoCheckTreeAtAsync(string projectKey, string repoDir, string label, string sha, CancellationToken ct = default)
+        {
+            if (CheckTreeRefusal is not null) return Task.FromResult(new CheckTree(null, () => Task.CompletedTask, CheckTreeRefusal));
+            var dir = $"check-tree-{repoDir}@{sha}";
+            CheckTreesMade.Add(dir);
+            return Task.FromResult(new CheckTree(dir, () => { CheckTreesReleased++; return Task.CompletedTask; }, null));
+        }
+
+        /// <summary>Feature merges pushed, by branch.</summary>
+        public List<string> FeatureMerged = new();
+        /// <summary>Files a feature merge conflicts in, by repo; null merges cleanly.</summary>
+        public Dictionary<string, string[]>? FeatureConflicts;
+        /// <summary>Origin's feature moved since it was fetched: the first push is refused.</summary>
+        public bool FeaturePushRefused;
+        /// <summary>The merge commits each feature merge handed its hook, in order.</summary>
+        public List<IReadOnlyList<FeatureMergeCommit>> FeatureCommits = new();
+
+        public async Task<FeatureMergeResult> MergeIntoFeatureAsync(string projectKey, string branch, string? title,
+            Func<IReadOnlyList<FeatureMergeCommit>, Task<bool>>? beforePush, CancellationToken ct = default)
+        {
+            // One merge commit per repo the change touches, named by the folder its files start with.
+            var dirs = Files.Select(f => f.Contains('/') ? f[..f.IndexOf('/')] : "").Distinct().ToList();
+            FeatureMergeResult Result(bool ok, string? error, Func<string, FeatureMergeRepo> each) =>
+                new(ok, error, branch, "feature", dirs.Select(each).ToList(), Array.Empty<string>());
+            if (FeatureConflicts is { } clash)
+                return Result(false, "conflicts", d => new FeatureMergeRepo(d, clash.ContainsKey(d) ? "conflict" : "ready", null,
+                    clash.TryGetValue(d, out var files) ? files : Array.Empty<string>()));
+            var commits = dirs.Select(d => new FeatureMergeCommit(d, "C:/Repos/Alpha/" + d, "m-" + d, "origin/feature")).ToList();
+            FeatureCommits.Add(commits);
+            if (beforePush is not null && !await beforePush(commits))
+                return Result(false, "held", d => new FeatureMergeRepo(d, "ready", null, Array.Empty<string>())) with { Held = true };
+            if (FeaturePushRefused)
+                return Result(false, "origin refused the push", d => new FeatureMergeRepo(d, "not-pushed", null, Array.Empty<string>()));
+            FeatureMerged.Add(branch);
+            return Result(true, null, d => new FeatureMergeRepo(d, "merged", "m-" + d + "0000000", Array.Empty<string>()));
+        }
+
         /// <summary>Something that happens while a check runs, for what a slow check lets change under it.</summary>
         public Func<Task>? DuringCheck;
 

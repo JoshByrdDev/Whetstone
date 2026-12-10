@@ -17,6 +17,12 @@ public record FeatureMergeRepo(
     string? LocalNote = null);
 
 /// <summary>
+/// One repo's merge commit in a feature merge, written and not yet pushed: where it is, and the ref
+/// it is measured against (origin's feature branch, which it is a merge into).
+/// </summary>
+public record FeatureMergeCommit(string Dir, string RepoPath, string Sha, string BaseRef);
+
+/// <summary>
 /// A ticket merged straight into its own feature branch on a project that otherwise delivers by pull
 /// request (<see cref="ProjectConfig.FeatureMergeOn"/>). <paramref name="Repos"/> has one entry per
 /// repo the branch is in. Not ok with every repo <c>ready</c> or <c>conflict</c> means nothing moved
@@ -36,6 +42,9 @@ public record FeatureMergeResult(
 
     /// <summary>The whole-feature review this merge filed, its ticket being the feature's last open one (<see cref="FeatureReview"/>).</summary>
     public int? FeatureReviewTicketId { get; init; }
+
+    /// <summary>Stopped by the caller's look at the merge commits, before anything was pushed.</summary>
+    public bool Held { get; init; }
 
     /// <summary>The merge commit to record on the ticket: the first repo that has one.</summary>
     public string? MergeSha => Repos.FirstOrDefault(r => r.MergeSha is not null)?.MergeSha;
@@ -78,8 +87,22 @@ public partial class TicketGitService
         return own is null || own.BaseBranch == target.BaseBranch ? null : own.BaseBranch;
     }
 
+    public Task<FeatureMergeResult> MergeIntoFeatureAsync(string projectKey, string branch, string? title,
+        Func<IReadOnlyList<FeatureMergeCommit>, Task<bool>>? beforePush, CancellationToken ct = default) =>
+        MergeIntoFeatureBaseAsync(projectKey, branch, title, null, beforePush, ct);
+
+    public Task<FeatureMergeResult> MergeIntoFeatureBaseAsync(
+        string projectKey, string branch, string? title, string? description, CancellationToken ct = default) =>
+        MergeIntoFeatureBaseAsync(projectKey, branch, title, description, null, ct);
+
+    /// <summary>
+    /// The feature merge, with <paramref name="beforePush"/> handed every merge commit once all are
+    /// written and before any is pushed. Answering false stops it there: nothing is pushed, and the
+    /// result is <see cref="FeatureMergeResult.Held"/>. What the steward checks a feature ticket on.
+    /// </summary>
     public async Task<FeatureMergeResult> MergeIntoFeatureBaseAsync(
-        string projectKey, string branch, string? title, string? description, CancellationToken ct = default)
+        string projectKey, string branch, string? title, string? description,
+        Func<IReadOnlyList<FeatureMergeCommit>, Task<bool>>? beforePush, CancellationToken ct = default)
     {
         var cfg = _registry.GetProjectConfig(projectKey);
         var output = new List<string>();
@@ -168,6 +191,23 @@ public partial class TicketGitService
         var subject = string.IsNullOrWhiteSpace(title) ? $"Merge branch '{branch}' into {feature}" : title.Trim();
         var message = string.IsNullOrWhiteSpace(description) ? subject : $"{subject}\n\n{description.Trim()}";
         var done = new List<FeatureMergeRepo>();
+
+        // Every merge commit is written before any is pushed: a commit no ref points at changes
+        // nothing, and the whole set is what a caller's checks are run on (beforePush) - so what was
+        // checked is exactly what is pushed, and a push origin refuses is one that moved since.
+        var shas = new Dictionary<Plan, string>();
+        foreach (var p in plans.Where(p => p.TreeId is not null))
+        {
+            var commit = await GitAsync(p.Target.Path, ct, "commit-tree", p.TreeId!, "-p", p.OriginTip, "-p", p.BranchTip, "-m", message);
+            if (!commit.Ok || commit.Stdout.Trim() is not { Length: > 0 } written)
+                return Fail($"{p.Label}: {Explain(commit, "could not write the merge commit")}. Nothing was pushed anywhere.",
+                    plans.Select(Unmoved).ToList());
+            shas[p] = written;
+        }
+        if (beforePush is not null && !await beforePush(plans.Where(shas.ContainsKey)
+                .Select(p => new FeatureMergeCommit(p.Target.Dir, p.Target.Path, shas[p], $"origin/{p.BaseBranch}")).ToList()))
+            return Fail("Held before the push: nothing was pushed anywhere.", plans.Select(Unmoved).ToList()) with { Held = true };
+
         for (var i = 0; i < plans.Count; i++)
         {
             var p = plans[i];
@@ -186,9 +226,7 @@ public partial class TicketGitService
                       "merge again to finish the rest.";
             }
 
-            var commit = await GitAsync(repo, ct, "commit-tree", p.TreeId, "-p", p.OriginTip, "-p", p.BranchTip, "-m", message);
-            if (!commit.Ok || commit.Stdout.Trim() is not { Length: > 0 } sha)
-                return Fail(Stop(Explain(commit, "could not write the merge commit")), done);
+            var sha = shas[p];
 
             // A plain push: origin takes it only as a fast-forward of what was fetched above.
             output.Add($"git push origin {Short(sha)}:refs/heads/{p.BaseBranch}" + (p.Target.Dir.Length > 0 ? $" (in {p.Target.Dir})" : ""));

@@ -56,6 +56,21 @@ public class FeatureReview
         return open > 0 ? new Filed(null, false, null) : await FileAsync(projectKey, feature, ct);
     }
 
+    /// <summary>
+    /// After ticket <paramref name="ticketId"/> merged into <paramref name="feature"/> and closed - by
+    /// the owner's press or by the steward: when it was the feature's last open ticket, files the
+    /// review and says so on the ticket. The review's id, or null when nothing was filed.
+    /// </summary>
+    public async Task<int?> AfterTicketMergedAsync(int ticketId, string projectKey, string feature, CancellationToken ct = default)
+    {
+        var filed = await AfterMergeAsync(projectKey, feature, ct);
+        if (filed is not { Created: true, TicketId: { } reviewId }) return null;
+        await _tickets.AddCommentAsync(ticketId,
+            $"Every ticket on `{feature}` is now merged, so #{reviewId} was filed and queued: a review of the whole "
+            + "feature branch against the base, to run before its pull request is raised.", AuthorKind.System);
+        return reviewId;
+    }
+
     /// <summary>Files the review of <paramref name="feature"/>, or finds the open one.</summary>
     public async Task<Filed> FileAsync(string projectKey, string feature, CancellationToken ct = default)
     {
