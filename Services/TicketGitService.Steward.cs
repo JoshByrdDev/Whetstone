@@ -905,9 +905,12 @@ public partial class TicketGitService
         IReadOnlyDictionary<string, string>? env = null, CancellationToken ct = default)
     {
         // The machine's own shell, as a project's stack commands are run (ProjectStackService):
-        // a project's checks are written for the machine it is worked on.
+        // a project's checks are written for the machine it is worked on. On Windows the command
+        // line is raw text, `/d /s /c "<command>"`, as ShellStart and a worker's setup write it:
+        // an argument list would escape each quote in the command as \", which cmd.exe passes on
+        // as it is, so a quoted path reached the program with the quotes still in it.
         var r = OperatingSystem.IsWindows()
-            ? await RunAsync("cmd.exe", dir, timeout, env, ct, "/d", "/c", command)
+            ? await RunAsync("cmd.exe", dir, timeout, env, ct, psi => psi.Arguments = $"/d /s /c \"{command}\"", "/c")
             : await RunAsync("/bin/sh", dir, timeout, env, ct, "-c", command);
         var lines = $"{r.Stdout}\n{r.Stderr}".Split('\n').Select(l => CheckFailures.Plain(l).TrimEnd('\r')).Where(l => l.Trim().Length > 0).ToList();
         return new CheckRun(r.Ok, r.ExitCode == -1 && r.Stderr.Contains("did not finish"),

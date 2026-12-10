@@ -110,6 +110,47 @@ public class StewardCheckTreeTests : IDisposable
     }
 
     [Fact]
+    public async Task A_setup_that_quotes_a_path_reaches_the_file_it_names()
+    {
+        // A worker runs `... -File "%WHETSTONE_PROJECT_DIR%\stack\worktree-env.ps1"` as written. The check tree
+        // once handed cmd.exe that command as an argument list, which escaped each quote as \": the script's
+        // path arrived with the quotes in it, the shell refused it, and no merge's checks could run.
+        var projectDir = Path.Combine(_root, "data", "projects", "alpha");
+        var scripts = Path.Combine(projectDir, "set up");
+        Directory.CreateDirectory(scripts);
+        string setup;
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(Path.Combine(scripts, "env.ps1"), "Set-Content -Path setup.txt -Value 'from the script'\n");
+            setup = "pwsh -NoProfile -ExecutionPolicy Bypass -File \"%WHETSTONE_PROJECT_DIR%\\set up\\env.ps1\"";
+        }
+        else
+        {
+            File.WriteAllText(Path.Combine(scripts, "env.sh"), "echo 'from the script' > setup.txt\n");
+            setup = "sh \"$WHETSTONE_PROJECT_DIR/set up/env.sh\"";
+        }
+        var cfg = Path.Combine(projectDir, "project.defaults.json");
+        File.WriteAllText(cfg, File.ReadAllText(cfg).Replace("\"echo ready> setup.txt\"", System.Text.Json.JsonSerializer.Serialize(setup)));
+
+        var tree = await _svc.CheckTreeAsync("alpha", "ticket-1");
+        Assert.Null(tree.Error);
+        Assert.Equal("from the script", File.ReadAllText(Path.Combine(tree.Dir!, "setup.txt")).Trim());
+        await tree.Release();
+    }
+
+    [Fact]
+    public async Task A_check_that_quotes_its_argument_passes_it_whole()
+    {
+        var dir = Path.Combine(_root, "plain");
+        Directory.CreateDirectory(dir);
+        var run = await _svc.RunCheckAsync(dir, OperatingSystem.IsWindows()
+            ? "pwsh -NoProfile -Command \"Set-Content -Path out.txt -Value 'two words'\""
+            : "sh -c \"echo 'two words' > out.txt\"", TimeSpan.FromMinutes(1));
+        Assert.True(run.Ok, run.Output);
+        Assert.Equal("two words", File.ReadAllText(Path.Combine(dir, "out.txt")).Trim());
+    }
+
+    [Fact]
     public async Task A_setup_that_fails_says_so_and_leaves_nothing()
     {
         var cfg = Path.Combine(_root, "data", "projects", "alpha", "project.defaults.json");

@@ -1965,8 +1965,16 @@ public partial class TicketGitService
         RunAsync(exe, dir, timeout, null, ct, args);
 
     /// <param name="env">Added to the process's environment, for a merge check told what it is checking against.</param>
+    private Task<RunResult> RunAsync(string exe, string dir, TimeSpan timeout, IReadOnlyDictionary<string, string>? env,
+        CancellationToken ct, params string[] args) =>
+        RunAsync(exe, dir, timeout, env, ct, psi => { foreach (var a in args) psi.ArgumentList.Add(a); }, args.FirstOrDefault());
+
+    /// <summary>
+    /// <paramref name="setArgs"/> fills in the command line: a list for a program that parses its own arguments the
+    /// usual way, or raw text for one that does not (cmd.exe, <see cref="RunCheckAsync"/>).
+    /// </summary>
     private async Task<RunResult> RunAsync(string exe, string dir, TimeSpan timeout, IReadOnlyDictionary<string, string>? env,
-        CancellationToken ct, params string[] args)
+        CancellationToken ct, Action<ProcessStartInfo> setArgs, string? firstArg)
     {
         var psi = new ProcessStartInfo(exe)
         {
@@ -1978,7 +1986,7 @@ public partial class TicketGitService
             StandardOutputEncoding = ProcessText.Utf8,
             StandardErrorEncoding = ProcessText.Utf8,
         };
-        foreach (var a in args) psi.ArgumentList.Add(a);
+        setArgs(psi);
         // Never let a network operation stop on a credential dialog: this runs headless behind an
         // HTTP request, so a prompt is just a hang. Fail instead, and say so.
         psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
@@ -2008,7 +2016,7 @@ public partial class TicketGitService
         catch (OperationCanceledException)
         {
             try { proc.Kill(entireProcessTree: true); } catch { /* already gone */ }
-            return new RunResult(false, -1, "", $"{exe} {args.FirstOrDefault()} did not finish within {(int)timeout.TotalSeconds}s.");
+            return new RunResult(false, -1, "", $"{exe} {firstArg} did not finish within {(int)timeout.TotalSeconds}s.");
         }
 
         return new RunResult(proc.ExitCode == 0, proc.ExitCode, await stdout, await stderr);
