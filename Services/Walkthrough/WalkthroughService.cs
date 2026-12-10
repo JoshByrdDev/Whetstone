@@ -260,8 +260,10 @@ public class WalkthroughService
         if (doc is null) return (null, "the report could not be read back");
 
         var cfg = _registry.GetProjectConfig(r.ProjectKey);
-        var unit = (await _git.PlanAsync(r.ProjectKey, ct)).FirstOrDefault(u => u.Number == r.Unit);
-        var spec = unit?.Text ?? "";
+        // A feature's report: its "ask" is the story it was ruled on, and its code is a range per repo.
+        var ranges = r.Feature is null ? null : TicketGitService.RangesFrom(r.RangesJson);
+        var unit = r.Feature is null ? (await _git.PlanAsync(r.ProjectKey, ct)).FirstOrDefault(u => u.Number == r.Unit) : null;
+        var spec = r.Feature is null ? unit?.Text ?? "" : r.Spec ?? "";
 
         var dir = _paths.UnitReportShotsDir(r.Id);
         var shots = UnitReports.UnitReportRunner.ShotsOf(r)
@@ -272,22 +274,29 @@ public class WalkthroughService
             .Select(x => (shot: x.s, x.path, w: x.size!.Value.Width, h: x.size.Value.Height))
             .ToList();
 
-        var (changed, changedError) = await _git.ChangedFilesAsync(r.ProjectKey, r.ToSha, ct, fromRef: r.FromSha);
+        var (changed, changedError) = ranges is not null
+            ? await _git.FeatureChangedFilesAsync(r.ProjectKey, ranges, ct)
+            : await _git.ChangedFilesAsync(r.ProjectKey, r.ToSha, ct, fromRef: r.FromSha);
         if (changedError is not null) return (null, changedError);
 
-        var title = unit is null ? $"Slice {r.Unit}" : $"Slice {r.Unit}: {TicketGitService.UnitTitle(unit)}";
-        var prompt = WalkthroughPrompt.BuildForUnit(title, doc, spec,
-            shots.Select(s => new WalkthroughPrompt.ShotMaterial(s.shot.N, s.shot.Caption, s.path, s.w, s.h, s.shot.Focus)).ToList(),
-            changed.Select(c => new WalkthroughPrompt.ChangedFile(c.Path, c.Added, c.Removed)).ToList(),
-            r.FromSha, r.ToSha);
+        var shotMaterial = shots.Select(s => new WalkthroughPrompt.ShotMaterial(s.shot.N, s.shot.Caption, s.path, s.w, s.h, s.shot.Focus)).ToList();
+        var changedFiles = changed.Select(c => new WalkthroughPrompt.ChangedFile(c.Path, c.Added, c.Removed)).ToList();
+        var prompt = ranges is { Count: > 0 }
+            ? WalkthroughPrompt.BuildForFeature(r.Feature!, doc, spec, shotMaterial, changedFiles, ranges)
+            : WalkthroughPrompt.BuildForUnit(unit is null ? $"Slice {r.Unit}" : $"Slice {r.Unit}: {TicketGitService.UnitTitle(unit)}",
+                doc, spec, shotMaterial, changedFiles, r.FromSha, r.ToSha);
 
         var patches = new Dictionary<string, (string? Text, string? Patch, string? Error)>(StringComparer.Ordinal);
         async Task<(DiffSnippet.Result?, string?)> Snippet(string path, int from, int to)
         {
             if (!patches.TryGetValue(path, out var p))
             {
-                var diff = await _git.FileDiffAsync(r.ProjectKey, r.ToSha, path, ct, fromRef: r.FromSha);
-                var (text, textError) = await _git.FileAtAsync(r.ProjectKey, r.ToSha, path, ct);
+                var diff = ranges is not null
+                    ? await _git.FeatureFileDiffAsync(r.ProjectKey, ranges, path, ct)
+                    : await _git.FileDiffAsync(r.ProjectKey, r.ToSha, path, ct, fromRef: r.FromSha);
+                var (text, textError) = ranges is not null
+                    ? await _git.FeatureFileAtAsync(r.ProjectKey, ranges, path, ct)
+                    : await _git.FileAtAsync(r.ProjectKey, r.ToSha, path, ct);
                 p = (text, diff.Error is null ? diff.Patch : null, diff.Error ?? textError);
                 if (diff.Truncated) p = (text, null, "its diff is too large to show from");
                 patches[path] = p;

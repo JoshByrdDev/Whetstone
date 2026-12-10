@@ -27,6 +27,28 @@ nothing about the review track changes:
 `ReviewTarget.TargetBranch` is left null, so the review reads against the project's base - the
 target of the pull request it runs ahead of - and on a project of several repos each repo's own.
 
+## The feature's report, beside the review
+
+The review finds what is wrong between the tickets. What it does not do is say what the feature now
+does, which the owner otherwise learns by opening every ticket's Classroom analysis in turn. So the
+same drain also queues a **feature report**: a slice's unit report (`Services/UnitReports`) pointed
+at the feature branch - one Classroom document, with its walkthrough, written over the feature's
+tickets' own analyses rather than by re-reading the code.
+
+| Piece | Where |
+|---|---|
+| The subject: a feature in place of a slice number | `UnitSubject.OfFeature`; a stored report's `UnitReport.Feature` |
+| Its tickets: the delivery tickets filed on the branch | `ProjectConfig.FeatureOf`, the steward's own rule |
+| What it is ruled on: the tracker item the branch is named for (`feature/PROJ-123-name`), else one line per ticket | `FeatureStory`; what was read is kept in `UnitReport.Spec` |
+| Its code: per repo, from where the feature left the base to origin's tip | `TicketGitService.FeatureRangesAsync`, kept in `UnitReport.RangesJson`; every diff, file and checkout of the report reads those |
+| An analysis still describes a merged ticket only if written after it last left Implementing | `UnitMaterial.Pick` with `noTipMeansMoved`: a ticket merged into its feature has no tip of its own |
+| Queued by itself with the review | `FeatureReview.AfterTicketMergedAsync` |
+| Read and asked for from any ticket on the feature, and from its whole-feature review | `GET/POST/DELETE /api/features/report?project=&feature=`; "Read the feature's report" in the ticket drawer (`FeatureReportModal`) |
+
+As for a slice, a report the board queued waits until every ticket is Done, and one a person asked
+for runs over what is there and says what is not; any ticket whose analysis is missing or out of
+date is studied first.
+
 ## Why these choices
 
 - **The queue, not the Backlog.** It was first filed into the Backlog, on the reasoning that a

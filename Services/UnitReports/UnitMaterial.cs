@@ -91,6 +91,34 @@ public static class UnitMaterial
             .SelectMany(g => g.Outcomes.Select(o => new DescriptionSegmenter.Segment(
                 o.Outcome, "outcome", o.Text, 0, string.IsNullOrWhiteSpace(g.Heading) ? null : g.Heading, null)))
             .ToList();
+        return Assemble(mine, outcomes, input.Entries, input.Analyses, input.Tips, input.DoneAt, input.CodedAt, false);
+    }
+
+    /// <summary>
+    /// A feature's material: the same parts over the tickets filed on the feature, ruled against
+    /// the lines of the story it is for (<paramref name="Story"/>). Every ticket of a feature has
+    /// merged into the feature by the time it is Done, so its branch tip no longer says whether an
+    /// analysis still describes it: a ticket with no tip is read by when its code last moved.
+    /// </summary>
+    public record FeatureInput(
+        IReadOnlyList<Ticket> Tickets,
+        IReadOnlyList<DescriptionSegmenter.Segment> Story,
+        IReadOnlyList<StewardEntry> Entries,
+        IReadOnlyList<TicketAnalysis> Analyses,
+        IReadOnlyDictionary<int, BranchTip> Tips,
+        IReadOnlyDictionary<int, DateTime> DoneAt,
+        IReadOnlyDictionary<int, DateTime>? CodedAt = null);
+
+    public static Result BuildFeature(FeatureInput input) =>
+        Assemble(input.Tickets.OrderBy(t => t.Id).ToList(), input.Story, input.Entries, input.Analyses,
+            input.Tips, input.DoneAt, input.CodedAt, true);
+
+    private static Result Assemble(List<Ticket> mine, IReadOnlyList<DescriptionSegmenter.Segment> outcomes,
+        IReadOnlyList<StewardEntry> entries, IReadOnlyList<TicketAnalysis> analyses,
+        IReadOnlyDictionary<int, BranchTip> tips, IReadOnlyDictionary<int, DateTime> doneAtMap,
+        IReadOnlyDictionary<int, DateTime>? codedAtMap, bool noTipMeansMoved)
+    {
+        var input = new { DoneAt = doneAtMap, CodedAt = codedAtMap, Analyses = analyses, Tips = tips, Entries = entries };
 
         DateTime? Landed(Ticket t) =>
             t.MergedAt ?? (t.Phase == TicketPhase.Done && input.DoneAt.TryGetValue(t.Id, out var at) ? at : null);
@@ -116,7 +144,7 @@ public static class UnitMaterial
                 missing.Add(new Missing(t.Id, MissingKind.Open, $"#{t.Id} is in {t.Phase}, not Done"));
 
             var analysis = Pick(input.Analyses.Where(a => a.TicketId == t.Id), input.Tips.GetValueOrDefault(t.Id),
-                input.CodedAt?.TryGetValue(t.Id, out var coded) == true ? coded : null);
+                input.CodedAt?.TryGetValue(t.Id, out var coded) == true ? coded : null, noTipMeansMoved);
             AnalysisDocument.Doc? doc = null;
             if (analysis.Chosen is { } a)
                 doc = AnalysisDocument.Deserialize(a.BlocksJson) is { } d ? Renumber(d, t.Id, renumber) : null;
@@ -155,17 +183,20 @@ public static class UnitMaterial
     /// <para>
     /// A Full analysis is preferred over a newer one through a narrower lens, because the report
     /// needs the ticket's flows and coverage and a lens may have weighted them out. With no tip
-    /// (the branch is gone) the newest is taken as it stands: there is nothing left to be stale against.
+    /// (the branch is gone) the newest is taken as it stands: there is nothing left to be stale against -
+    /// unless <paramref name="noTipMeansMoved"/>, where a missing tip is the usual case (a feature's
+    /// ticket, merged into the feature) and only <paramref name="codedAt"/> decides.
     /// </para>
     /// </summary>
     public static (TicketAnalysis? Chosen, bool AnyStale) Pick(IEnumerable<TicketAnalysis> analyses, BranchTip? tip,
-        DateTime? codedAt = null)
+        DateTime? codedAt = null, bool noTipMeansMoved = false)
     {
         var all = analyses.OrderByDescending(a => a.GeneratedAt).ToList();
         if (all.Count == 0) return (null, false);
 
         bool SameCode(TicketAnalysis a) => tip is null
-            || (a.TreeSha is not null && tip.TreeSha is not null ? a.TreeSha == tip.TreeSha
+            ? !noTipMeansMoved || codedAt is null
+            : (a.TreeSha is not null && tip.TreeSha is not null ? a.TreeSha == tip.TreeSha
                 : a.HeadSha is not null && tip.HeadSha is not null ? a.HeadSha == tip.HeadSha
                 : true);
         bool Current(TicketAnalysis a) => SameCode(a) || (codedAt is { } at && a.GeneratedAt >= at);

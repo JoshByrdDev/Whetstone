@@ -194,7 +194,29 @@ public class UnitReport
     public int Id { get; set; }
     public string ProjectKey { get; set; } = "";
 
+    /// <summary>The slice's number. 0 on a feature's report, which names its <see cref="Feature"/> instead.</summary>
     public int Unit { get; set; }
+
+    /// <summary>
+    /// The feature branch this report is about (<c>feature/PROJ-123-name</c>), or null for a slice's.
+    /// A feature's report is the same document over the tickets filed on that branch
+    /// (<see cref="Services.ProjectConfig.FeatureOf"/>), ruled against the story the branch is for.
+    /// </summary>
+    public string? Feature { get; set; }
+
+    /// <summary>
+    /// A feature's range in each repo it changed, as <see cref="Services.FeatureRepoRange"/>s: from
+    /// where the feature left the base to its tip. <see cref="FromSha"/> and <see cref="ToSha"/> then
+    /// hold the first repo's, for display; every read of the code goes through these. Empty for a slice's.
+    /// </summary>
+    public string RangesJson { get; set; } = "[]";
+
+    /// <summary>
+    /// What a feature's report was ruled against, as it read it: the story's text, or the tickets'
+    /// titles when no story could be read. Kept because the tracker's copy can change after the fact,
+    /// and the walkthrough quotes what the report ruled on. Null for a slice's, whose spec is in git.
+    /// </summary>
+    public string? Spec { get; set; }
 
     /// <summary>The base ref read, as resolved at generation (<c>origin/main</c> or <c>main</c>).</summary>
     public string BaseRef { get; set; } = "";

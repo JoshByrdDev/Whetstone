@@ -29,9 +29,13 @@ public class FeatureReview
     private readonly TicketService _tickets;
     private readonly TicketGitService _git;
     private readonly ProjectRegistry _registry;
+    /// <summary>Where the feature's report is queued beside its review. Null in tests that do not need it.</summary>
+    private readonly AnalysisQueue? _classroom;
 
-    public FeatureReview(DashboardDbContext db, TicketService tickets, TicketGitService git, ProjectRegistry registry)
+    public FeatureReview(DashboardDbContext db, TicketService tickets, TicketGitService git, ProjectRegistry registry,
+        AnalysisQueue? classroom = null)
     {
+        _classroom = classroom;
         _db = db;
         _tickets = tickets;
         _git = git;
@@ -60,14 +64,23 @@ public class FeatureReview
     /// After ticket <paramref name="ticketId"/> merged into <paramref name="feature"/> and closed - by
     /// the owner's press or by the steward: when it was the feature's last open ticket, files the
     /// review and says so on the ticket. The review's id, or null when nothing was filed.
+    /// <para>
+    /// The feature's report is queued at the same moment (<c>UnitReports</c>, a feature subject): the
+    /// Classroom document over all its tickets, which the owner reads beside the review before raising
+    /// the pull request. The review finds what is wrong between the tickets; the report says what the
+    /// feature now does, against the story it was for.
+    /// </para>
     /// </summary>
     public async Task<int?> AfterTicketMergedAsync(int ticketId, string projectKey, string feature, CancellationToken ct = default)
     {
         var filed = await AfterMergeAsync(projectKey, feature, ct);
         if (filed is not { Created: true, TicketId: { } reviewId }) return null;
+        var report = _classroom?.EnqueueUnit(UnitReports.UnitSubject.OfFeature(projectKey, feature), manual: false) is { ok: true };
         await _tickets.AddCommentAsync(ticketId,
             $"Every ticket on `{feature}` is now merged, so #{reviewId} was filed and queued: a review of the whole "
-            + "feature branch against the base, to run before its pull request is raised.", AuthorKind.System);
+            + "feature branch against the base, to run before its pull request is raised."
+            + (report ? " The feature's report - one Classroom document over all its tickets - is queued beside it." : ""),
+            AuthorKind.System);
         return reviewId;
     }
 

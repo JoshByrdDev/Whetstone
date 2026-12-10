@@ -225,7 +225,9 @@ invisible to it. Never for a ticket on the project's base, and never under PR re
 Because no pull request reads such a ticket, nothing reads the feature's tickets together until the
 feature's own pull request into the base: the merge of the feature's last open ticket files a
 peer-review ticket over the whole branch, queued at NeedsPeerReview (`FeatureReview`,
-`docs/feature-review-plan.md`), so it has run before the owner raises that pull request.
+`docs/feature-review-plan.md`), so it has run before the owner raises that pull request - and
+queues the feature's report beside it: a slice's unit report pointed at the branch, ruled against
+the tracker item the branch is named for, with the feature's code a range per repo (`UnitReport.Feature`).
 
 ```bash
 pwsh -NoProfile -ExecutionPolicy Bypass -File data/worker-base.tests.ps1

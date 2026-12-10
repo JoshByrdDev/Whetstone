@@ -193,6 +193,61 @@ public class FeatureBranchMergeTests : IDisposable
         Assert.Contains("checked out", web.LocalNote);
     }
 
+    // ---- what a feature report reads: the feature in each repo, from where it left the base ----------
+
+    [Fact]
+    public async Task A_feature_report_reads_each_repo_from_where_the_feature_left_the_base_to_its_tip()
+    {
+        OnBranch("alpha-web", Fix, "web.txt", "W: the fix");
+        var merged = await _svc.MergeIntoFeatureBaseAsync("alpha", Fix, null, null);
+        Assert.True(merged.Ok, merged.Error);
+
+        var (ranges, error) = await _svc.FeatureRangesAsync("alpha", Feature, new[] { merged.MergeSha! });
+        Assert.Null(error);
+        Assert.Equal(new[] { "alpha-web", "alpha-api" }, ranges!.Select(r => r.Dir));
+        var web = ranges![0];
+        Assert.Equal($"origin/{Feature}", web.FeatureRef);
+        Assert.Equal(Out(Hub("alpha-web"), "rev-parse", "origin/main"), web.From);
+        Assert.Equal(Out(Origin("alpha-web"), "rev-parse", $"refs/heads/{Feature}"), web.To);
+        Assert.Equal(2, web.RangeCommits); // the feature's own commit, and the ticket's merge
+        Assert.Equal(1, web.OwnCommits);
+
+        var (files, filesError) = await _svc.FeatureChangedFilesAsync("alpha", ranges);
+        Assert.Null(filesError);
+        Assert.Equal(new[] { "alpha-api/feature.txt", "alpha-web/feature.txt", "alpha-web/web.txt" },
+            files.Select(f => f.Path).OrderBy(p => p, StringComparer.Ordinal));
+
+        var diff = await _svc.FeatureFileDiffAsync("alpha", ranges, "alpha-web/web.txt");
+        Assert.Null(diff.Error);
+        Assert.Contains("+W: the fix", diff.Patch);
+        Assert.Equal("W: the fix", (await _svc.FeatureFileAtAsync("alpha", ranges, "alpha-web/web.txt")).Text!.Trim());
+        Assert.NotNull((await _svc.FeatureFileDiffAsync("alpha", ranges, "alpha-other/x.txt")).Error);
+
+        // Read from a folder laid out like the project's, each repo at the feature's tip; the hubs never move.
+        var scratch = Path.Combine(_root, "scratch");
+        var (dir, release, checkoutError) = await _svc.CheckoutFeatureForReadingAsync("alpha", ranges, scratch);
+        Assert.Null(checkoutError);
+        Assert.True(File.Exists(Path.Combine(dir!, "alpha-web", "web.txt")));
+        Assert.True(File.Exists(Path.Combine(dir!, "alpha-api", "feature.txt")));
+        Assert.Equal("main", Out(Hub("alpha-web"), "branch", "--show-current"));
+        await release();
+        Assert.False(Directory.Exists(Path.Combine(dir!, "alpha-web")));
+
+        // Another ticket landing on the feature is what tells a reader their report is behind.
+        Assert.Equal(0, await _svc.FeatureSinceAsync("alpha", Feature, ranges));
+        PushFromElsewhere("alpha-api", "later.txt", "O: a later ticket of the feature");
+        Git(Hub("alpha-api"), "fetch", "-q", "origin");
+        Assert.Equal(1, await _svc.FeatureSinceAsync("alpha", Feature, ranges));
+    }
+
+    [Fact]
+    public async Task A_feature_with_no_commits_ahead_anywhere_has_no_range()
+    {
+        var (ranges, error) = await _svc.FeatureRangesAsync("alpha", "feature/PROJ-999", Array.Empty<string>());
+        Assert.Null(ranges);
+        Assert.Contains("no commits ahead", error);
+    }
+
     // ---- the hook between the merge commits and their push (what the steward checks) ----------------
 
     [Fact]

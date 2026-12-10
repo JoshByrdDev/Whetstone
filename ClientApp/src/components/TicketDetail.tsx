@@ -27,6 +27,7 @@ import { PrototypeCaptures } from './PrototypeCaptures';
 import { usePop } from '../hooks/usePop';
 import { CloseUnneeded, resolutionLabel } from './CloseUnneeded';
 import { RemovedShot } from './RemovedShot';
+import { FeatureReportModal } from './FeatureReportModal';
 
 const PROGRESS_LIMIT = 4;
 
@@ -68,6 +69,12 @@ function agoLabel(iso: string): string {
  * board under the clicked card/row. Deliberately starts at Description: the
  * card/row it stems from already shows phase, title, track and actions.
  */
+/** The feature branch a ticket is on, or the one a whole-feature review is about; null for any other ticket. */
+function featureOf(t: TDetail): string | null {
+  if (t.track === 'Delivery') return t.baseBranch?.trim() || null;
+  return t.title?.startsWith('Whole-feature review: ') ? t.review?.sourceBranch?.trim() || null : null;
+}
+
 export function TicketDetail({
   id, agent, onClose, onChanged, flush = false,
 }: {
@@ -84,6 +91,7 @@ export function TicketDetail({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
+  const [featureOpen, setFeatureOpen] = useState(false);
   // Opens upward, off the foot of the drawer, so it arrives from below.
   const move = usePop(moveOpen);
   const [showAllProgress, setShowAllProgress] = useState(false);
@@ -435,6 +443,22 @@ export function TicketDetail({
               >
                 Study this ticket in the Classroom &rarr;
               </button>
+            )}
+
+            {/* The feature it belongs to, read as one: a Classroom document over every ticket on the
+                branch, against the story it is for. Offered on each of the feature's tickets and on
+                its whole-feature review (FeatureReview.TitlePrefix names one), the two places the
+                owner is when they are deciding whether the feature is ready for its pull request. */}
+            {featureOf(t) && (
+              <button
+                onClick={() => setFeatureOpen(true)}
+                className="self-start text-[11px] text-indigo-400/80 hover:text-indigo-300 transition-colors"
+              >
+                Read the feature's report &rarr;
+              </button>
+            )}
+            {featureOpen && featureOf(t) && (
+              <FeatureReportModal project={t.projectKey} feature={featureOf(t)!} onClose={() => setFeatureOpen(false)} />
             )}
 
             {/* Work items. The agent walks this list top to bottom (and back up when it reworks

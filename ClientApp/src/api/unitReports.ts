@@ -92,3 +92,18 @@ export const getUnitWalkthrough = (id: number) => fetch(`/api/unit-reports/${id}
 
 export const writeUnitWalkthrough = (id: number) =>
   fetch(`/api/unit-reports/${id}/walkthrough`, { method: 'POST' }).then(json<{ message: string }>);
+
+// ---- A feature branch's report: the same view and document, over the tickets filed on the branch ----
+
+const feat = (project: string, feature: string) =>
+  `project=${encodeURIComponent(project)}&feature=${encodeURIComponent(feature)}`;
+
+export const getFeatureReportView = (project: string, feature: string) =>
+  fetch(`/api/features/report?${feat(project, feature)}`).then(json<UnitReportView>);
+
+/** Ask for a report on a feature. It runs over unfinished tickets too, and says which. */
+export const queueFeatureReport = (project: string, feature: string) =>
+  fetch(`/api/features/report?${feat(project, feature)}`, { method: 'POST' }).then(json<{ message: string }>);
+
+export const cancelFeatureReport = (project: string, feature: string) =>
+  fetch(`/api/features/report?${feat(project, feature)}`, { method: 'DELETE' }).then(json<{ cancelled: boolean }>);

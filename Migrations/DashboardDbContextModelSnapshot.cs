@@ -3438,6 +3438,9 @@ namespace Whetstone.Migrations
                     b.Property<int>("DurationMs")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("Feature")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("FromSha")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -3475,12 +3478,19 @@ namespace Whetstone.Migrations
                     b.Property<int>("RangeCommits")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("RangesJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("ReadJson")
                         .IsRequired()
                         .HasColumnType("TEXT");
 
                     b.Property<string>("ShotsJson")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Spec")
                         .HasColumnType("TEXT");
 
                     b.Property<int>("StepCount")

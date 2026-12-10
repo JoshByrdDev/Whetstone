@@ -82,6 +82,48 @@ public static class WalkthroughPrompt
         return sb.ToString();
     }
 
+    /// <summary>
+    /// The brief for a feature report's walkthrough: the unit's, about a feature branch. Its "ask"
+    /// quotes the story the report was ruled on, and its code is the feature in each repo it changed,
+    /// read at that repo's tip - so a code scene names its file as the changed-files list does, repo first.
+    /// </summary>
+    public static string BuildForFeature(string feature, AnalysisDocument.Doc doc, string spec,
+        IReadOnlyList<ShotMaterial> shots, IReadOnlyList<ChangedFile> changed, IReadOnlyList<FeatureRepoRange> ranges)
+    {
+        string Short(string sha) => sha[..Math.Min(10, sha.Length)];
+        var multi = ranges.Any(r => r.Dir.Length > 0);
+        var tips = string.Join("; ", ranges.Select(r => (r.Dir.Length > 0 ? $"{r.Dir} at {r.To}" : r.To)));
+        var sb = new StringBuilder();
+        sb.AppendLine($$"""
+        You are scripting a short narrated walkthrough of a finished feature branch - several tickets'
+        work, each merged into the branch on its own, taken together - for its owner, who is about to
+        decide whether to raise its pull request into the base. They will LISTEN to it before reading
+        the feature report below: it is the synopsis, played as a slideshow while a voice reads your
+        narration. Aim for about 2 and a half minutes spoken: 300 to 400 words across 7 to 10 scenes.
+        More than 420 words is sent back to be cut, so choose what earns its place rather than covering
+        everything the report says.
+
+        The feature: {{feature}}.
+        Its code is {{string.Join("; ", ranges.Select(r => $"{(r.Dir.Length > 0 ? r.Dir + " " : "")}{Short(r.From)}..{Short(r.To)}"))}}, from where it left the base to its tip.
+
+        Tell it as the feature, not as a list of tickets: what was asked for, what a person can now do,
+        how it works, how we know, and what they should look at before raising the pull request. Follow
+        the report's coverage: a line it calls a gap or partial is said plainly, never smoothed over.
+        """);
+        sb.AppendLine(Craft(
+            "the feature, one or two beats",
+            "what was asked for, in the story's own words",
+            "the story below",
+            "never - a feature report has none, so leave \"attachments\" out",
+            "a range of the feature's code. \"file\" (as the changed-files list names it" + (multi ? ", its repo first" : "")
+                + $"), \"from\"/\"to\" (line numbers at the feature's tip - {tips} - at most 40 lines)",
+            multi ? "`git -C <repo> show <that repo's tip>:<path inside the repo>` with line numbers" : $"`git show {ranges[0].To}:<path>` with line numbers",
+            "title, ask, a result shot, flow, a picture, a second shot or code, cards, question"));
+        Pointers(sb, doc, shots, Array.Empty<AttachmentMaterial>(), changed, "Files the feature changed (+added -removed)",
+            "What was asked (quote from this, verbatim)", spec);
+        return sb.ToString();
+    }
+
     /// <summary>How a script for the ear is built, and the scenes it may use. The same for every subject.</summary>
     private static string Craft(string titleScene, string askWhat, string quoteFrom, string attachmentsWhen,
         string codeScene, string readLines, string order) => ($$"""
