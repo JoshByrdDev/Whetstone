@@ -201,6 +201,18 @@ Phase 1 sends a worker host only `speculate`, `implement` and `refine`. QA stays
     then its card on the Heartbeat page says "on Windows PowerShell 5.1". `Update-Runner.bat` does
     the same.
 
+    A task made in Task Scheduler's UI has priority 7, and the UI cannot change it. Priority 7 starts
+    the runner at below-normal CPU, low I/O and low memory priority, and every worker would inherit
+    them: a fresh worktree's `pnpm install` took 28m45s that way, against 2m10s at normal priority,
+    on the same idle machine. The runner raises itself to normal priority as it starts
+    (`Set-NormalProcessPriority`), and the log says so when it did, so its workers start at normal
+    and nothing here has to change. The supervisor does the same from its next start. To put the
+    task right as well, run this as the same user:
+
+    ```powershell
+    $t = Get-ScheduledTask -TaskName '<the task name>'; $t.Settings.Priority = 4; Set-ScheduledTask -InputObject $t
+    ```
+
     Never start the runner from a Claude session. Whatever owns its tree can kill every worker
     under it.
 

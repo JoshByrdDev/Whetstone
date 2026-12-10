@@ -582,6 +582,63 @@ function Test-SupervisorAlive {
     return (Test-RunsScript -CommandLine $p.CommandLine -Script (Join-Path $DataRoot 'runner.ps1'))
 }
 
+# This process's CPU class, I/O priority (0 very low, 1 low, 2 normal) and memory priority (1-5,
+# 5 normal), read and set through the same calls Task Scheduler uses. Windows only: $null elsewhere.
+function Initialize-ProcessPriorityType {
+    if (-not $OnWindows) { return $false }
+    if (-not ('WhetstoneProcessPriority' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class WhetstoneProcessPriority
+{
+    const int ProcessIoPriority = 33;       // ntdll PROCESSINFOCLASS
+    const int ProcessMemoryPriority = 0;    // kernel32 PROCESS_INFORMATION_CLASS
+
+    [StructLayout(LayoutKind.Sequential)] struct MemoryPriorityInfo { public int MemoryPriority; }
+
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int cls, ref int info, int len, out int ret);
+    [DllImport("ntdll.dll")] static extern int NtSetInformationProcess(IntPtr h, int cls, ref int info, int len);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessInformation(IntPtr h, int cls, ref MemoryPriorityInfo info, int size);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessInformation(IntPtr h, int cls, ref MemoryPriorityInfo info, int size);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+
+    public static int GetIo() { int v = -1, ret; return NtQueryInformationProcess(GetCurrentProcess(), ProcessIoPriority, ref v, 4, out ret) == 0 ? v : -1; }
+    public static bool SetIo(int v) { return NtSetInformationProcess(GetCurrentProcess(), ProcessIoPriority, ref v, 4) == 0; }
+    public static int GetMemory() { var m = new MemoryPriorityInfo(); return GetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, ref m, 4) ? m.MemoryPriority : -1; }
+    public static bool SetMemory(int v) { var m = new MemoryPriorityInfo { MemoryPriority = v }; return SetProcessInformation(GetCurrentProcess(), ProcessMemoryPriority, ref m, 4); }
+}
+'@
+    }
+    return $true
+}
+
+function Get-OwnProcessPriority {
+    if (-not (Initialize-ProcessPriorityType)) { return $null }
+    return @{ cpu = "$((Get-Process -Id $PID).PriorityClass)"; io = [WhetstoneProcessPriority]::GetIo(); memory = [WhetstoneProcessPriority]::GetMemory() }
+}
+
+# Raise this process to normal CPU, I/O and memory priority wherever it is lower, and lower nothing.
+# A task made in Task Scheduler's UI has priority 7, which starts the runner below normal on all
+# three, and every worker inherits it: a fresh worktree's pnpm install measured 28m45s there against
+# 2m10s at normal priority, on the same idle machine. Called by the supervisor and by the runner
+# itself, so a host whose task was made that way is fixed by the runner's next restart on new code,
+# without anyone editing the task. Needs no admin. Returns what it found when it changed something,
+# else $null.
+function Set-NormalProcessPriority {
+    $before = Get-OwnProcessPriority
+    if (-not $before) { return $null }
+    $changed = $false
+    if ($before.cpu -in @('Idle', 'BelowNormal')) {
+        try { (Get-Process -Id $PID).PriorityClass = 'Normal'; $changed = $true } catch { }
+    }
+    if ($before.io -ge 0 -and $before.io -lt 2) { if ([WhetstoneProcessPriority]::SetIo(2)) { $changed = $true } }
+    if ($before.memory -ge 1 -and $before.memory -lt 5) { if ([WhetstoneProcessPriority]::SetMemory(5)) { $changed = $true } }
+    if ($changed) { return $before }
+    return $null
+}
+
 # Windows PowerShell 5.1 is not a host the fleet runs on, but a runner set up before that rule can
 # still be started on it: by a scheduled task whose action names powershell.exe, and then by the
 # supervisor that task started, which starts every runner after it on the host it read at its own
@@ -652,6 +709,14 @@ function Invoke-RunnerSupervisor {
 
 # Everything below runs only when this file is executed, not when the tests lift its functions.
 if ($MyInvocation.InvocationName -eq '.') { return }
+
+# Before anything is started, so every worker inherits normal priority (Set-NormalProcessPriority).
+# The runner (-Inner) is what workers inherit from, and it runs new code after every update; the
+# supervisor raises itself too, from its next start.
+$wasLow = Set-NormalProcessPriority
+if ($wasLow) {
+    Write-Log "Raised this $(if ($Inner) { 'runner' } else { 'supervisor' }) to normal priority (it started at CPU $($wasLow.cpu), I/O $($wasLow.io), memory $($wasLow.memory) - a scheduled task's priority 7; see docs/worker-host-setup.md, step 12)."
+}
 
 # ---- The supervisor ----
 #

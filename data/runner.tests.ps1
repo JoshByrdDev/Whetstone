@@ -748,6 +748,34 @@ exit 3
         Reset-RunSimulators -Run @{ RunId = 8; SimBefore = $null; SimReset = $false } -Why 'it ended'
         Check 'simulator: a run that never held it shuts nothing down' $script:stopCalls.Count 0
     }
+
+    # --- Normal priority: what a task made in Task Scheduler's UI (priority 7) takes away -------
+    if ($OnWindows) {
+        # This test process stands in for the runner: lowered to what priority 7 gives, then raised.
+        $null = Initialize-ProcessPriorityType
+        (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
+        $null = [WhetstoneProcessPriority]::SetIo(1)
+        $null = [WhetstoneProcessPriority]::SetMemory(2)
+        $low = Get-OwnProcessPriority
+        Check 'priority: the test starts where a priority-7 task starts a runner' "$($low.cpu) $($low.io) $($low.memory)" 'BelowNormal 1 2'
+
+        $was = Set-NormalProcessPriority
+        $now = Get-OwnProcessPriority
+        Check 'priority: it reports what it found' "$($was.cpu) $($was.io) $($was.memory)" 'BelowNormal 1 2'
+        Check 'priority: CPU, I/O and memory are all raised to normal' "$($now.cpu) $($now.io) $($now.memory)" 'Normal 2 5'
+        Check 'priority: a second call has nothing to change' ($null -eq (Set-NormalProcessPriority)) $true
+
+        $child = Start-Process -FilePath $Self -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 2' -PassThru @Hide
+        Check 'priority: a process it starts afterwards inherits normal' "$($child.PriorityClass)" 'Normal'
+        $null = $child.WaitForExit(10000)
+
+        (Get-Process -Id $PID).PriorityClass = 'AboveNormal'
+        Check 'priority: a process above normal is left there' "$($null -eq (Set-NormalProcessPriority)) $((Get-Process -Id $PID).PriorityClass)" 'True AboveNormal'
+        (Get-Process -Id $PID).PriorityClass = 'Normal'
+    }
+    else {
+        Check 'priority: off Windows there is nothing to read or raise' "$($null -eq (Get-OwnProcessPriority)) $($null -eq (Set-NormalProcessPriority))" 'True True'
+    }
 }
 
 # An exception is a failure, not the end of the list: without this, everything after it
