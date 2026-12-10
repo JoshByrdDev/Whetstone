@@ -68,14 +68,17 @@ public class StewardTools
         "writing a ticket's criteria or asking the owner. Pass history to see replaced, withdrawn and retired decisions too, " +
         "each with what replaced it; never act on one of those. A slice's decisions " +
         "retire when it is released - its code is the decision then - and a slice's view is its own, its parent's and " +
-        "the conventions. 'next' is the number a draft's next open decision takes.")]
+        "the conventions. On a project that works on feature branches the register holds each feature's decisions instead " +
+        "of slices': narrow it by feature to read one feature's and the conventions; a feature's retire once none of its " +
+        "tickets is open. 'next' is the number a draft's next open decision takes.")]
     public static Task<StewardReply> Decisions(StewardService s,
         [Description("The project key.")] string project,
         [Description("Optional text to look for in the rule, the question, its key or its options.")] string? query = null,
         [Description("Optional slice number: its decisions, its parent's and the conventions.")] int? unit = null,
         [Description("Optional outcome id within that slice, like A2: only the slice's decisions that apply to it.")] string? outcome = null,
-        [Description("True to include replaced and withdrawn decisions, as history.")] bool history = false) =>
-        s.DecisionsAsync(project, query, unit, outcome, history);
+        [Description("True to include replaced and withdrawn decisions, as history.")] bool history = false,
+        [Description("Optional feature branch, on a project that works on feature branches: that feature's decisions and the conventions.")] string? feature = null) =>
+        s.DecisionsAsync(project, query, unit, outcome, history, feature);
 
     [McpServerTool(Name = "steward_review"), Description(
         "A finished ticket's record: what it asked, the summary, work items, each check and whether it carries a current pass, " +
@@ -292,7 +295,10 @@ public class StewardTools
         "about a slice being built whose answer changes a step of its story, pass unit and story: the sentence as it stands " +
         "and its rewording under each option; the board commits the rewording with the decision. A built slice's story " +
         "is never rewritten. Every answer decides for one slice or is a convention: " +
-        "a question that names no unit and comes from no ticket of a slice says which, with slice or convention.")]
+        "a question that names no unit and comes from no ticket of a slice says which, with slice or convention. " +
+        "On a project that works on feature branches there are no slices: pass the ticket that raised it (ticketId), and " +
+        "the answer decides for that ticket's feature - every ticket of the feature reads it - or say convention for a " +
+        "rule every feature keeps. No unit, slice, decisions, story or idea there.")]
     public static Task<StewardReply> AskOwner(StewardService s,
         [Description("The project key.")] string project,
         [Description("A short name for this question, lowercase with hyphens, like sms-provider. Yours for good.")] string key,
@@ -301,7 +307,7 @@ public class StewardTools
         [Description("What is held up until this is answered.")] string heldUp,
         [Description("The numbers of the decisions in force this question bears on, from steward_decisions. Required: an empty list when none does.")] int[] touches,
         [Description("At least two options. Put what each costs and rules out in its detail, and mark exactly one - the one you would pick - as recommended. Leave out when you name decisions: those are their own options.")] StewardOption[]? options = null,
-        [Description("The ticket that raised it, when one did.")] int? ticketId = null,
+        [Description("The ticket that raised it, when one did. On a feature-branch project, required unless convention: its feature is what the answer decides for.")] int? ticketId = null,
         [Description("The slice whose open decisions this asks about.")] int? unit = null,
         [Description("Those decisions' numbers, as the spec numbers them under \"To decide\".")] int[]? decisions = null,
         [Description("The open follow-ups this question takes up, by id: they stop waiting once it is asked.")] int[]? followUps = null,

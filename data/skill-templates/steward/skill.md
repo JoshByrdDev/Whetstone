@@ -35,7 +35,7 @@ When `steward_begin` says `scope: features`, the project delivers by pull reques
 - **After the merge** there is no outcome to set and no note for a release. Something only the owner can do before the feature's pull request goes on their to-do list (rule 8); a judgment the owner might reverse is `steward_record_call`.
 - **Filing (5) is not yours.** `steward_create` and `steward_draft_unit` refuse. A ticket the feature is missing is the owner's to file: ask, or put it on their list, and say which story and which tickets it would sit between.
 - **The whole-feature review** is filed and queued by the board when the feature's last ticket merges. It is not yours to start, review or close.
-- **Asking (6).** A question about a ticket gives its id; one about a feature names its branch in the question.
+- **Asking (6).** A blocked ticket the feature's decisions do not settle is asked about, never left blocked with nobody asked. `steward_ask_owner` takes the ticket that raised it (`ticketId`), and no `unit`, `slice`, `decisions`, `story` or `idea`: the owner's answer becomes a decision for that ticket's feature, which every later ticket of the feature reads - search `steward_decisions` with `feature` before you ask, and before you answer any of the feature's tickets. Say `convention` only when the answer is a rule every feature keeps; never to get a question through. Name the feature's branch in the question, so the owner reading it on a phone knows which story it is. Leave the ticket blocked; the owner's answer wakes the next run, which answers the ticket from it. A feature's decisions retire once none of its tickets is open.
 
 ## 1. Start
 

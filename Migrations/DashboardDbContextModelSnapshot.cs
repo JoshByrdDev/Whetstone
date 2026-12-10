@@ -2547,6 +2547,9 @@ namespace Whetstone.Migrations
                     b.Property<DateTime?>("DeliveredAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("Feature")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("MadeAt")
                         .HasColumnType("TEXT");
 
@@ -2855,6 +2858,9 @@ namespace Whetstone.Migrations
 
                     b.Property<string>("Decisions")
                         .HasMaxLength(400)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Feature")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("HeldUp")
