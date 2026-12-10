@@ -380,14 +380,14 @@ public static class GitEndpoints
 
             // The last open ticket of the feature has landed: nobody has read the tickets together, and
             // the next reader would be whoever reviews the pull request into the base. A review of the
-            // whole branch is filed into the Backlog, for the owner to start when the feature is finished.
+            // whole branch is filed straight into the queue, to run before the pull request is raised.
             if (result.MovedToDone)
             {
                 var filed = await featureReview.AfterMergeAsync(t.ProjectKey, result.BaseBranch, ct);
                 if (filed is { Created: true, TicketId: { } reviewId })
                 {
                     await tickets.AddCommentAsync(id,
-                        $"Every ticket on `{result.BaseBranch}` is now merged, so #{reviewId} was filed in the Backlog: a review of the whole "
+                        $"Every ticket on `{result.BaseBranch}` is now merged, so #{reviewId} was filed and queued: a review of the whole "
                         + "feature branch against the base, to run before its pull request is raised.", AuthorKind.System);
                     result = result with { FeatureReviewTicketId = reviewId };
                 }

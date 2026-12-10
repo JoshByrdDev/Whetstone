@@ -19,7 +19,7 @@ nothing about the review track changes:
 
 | Piece | Where |
 |---|---|
-| Filing: one open review per feature, into the Backlog, titled `Whole-feature review: <branch>`, its description listing the feature's tickets | `Services/FeatureReview.cs` (`FileAsync`) |
+| Filing: one open review per feature, queued at NeedsPeerReview, titled `Whole-feature review: <branch>`, its description listing the feature's tickets | `Services/FeatureReview.cs` (`FileAsync`) |
 | Filed by itself when the feature's last open delivery ticket merges into it | `POST /api/tickets/{id}/git/merge-feature` -> `FeatureReview.AfterMergeAsync`; the result carries `featureReviewTicketId` and the merged ticket gets a system comment |
 | Filed by hand (finished sooner, or another pass after a closed one) | `POST /api/projects/{key}/feature-review` `{ "branch": "feature/<name>" }`; the new-ticket form's peer review does the same without the ticket list |
 | What the run does differently | `review-pr` skill, "A whole-feature review": read every listed ticket and its story, judge the combined diff against the stories, look where two tickets meet, run the five cross-path checks, and in Part B drive the crossings and the unchanged path |
@@ -29,10 +29,13 @@ target of the pull request it runs ahead of - and on a project of several repos 
 
 ## Why these choices
 
-- **The Backlog, not the queue.** A feature drains and refills as its tickets are filed one at a
-  time, and only the owner knows when it is finished. A queued review would run at every drain.
-  One open review per feature means a second drain finds it rather than filing another, and the
-  review reads origin's feature branch at its own claim, so one filed early is not stale.
+- **The queue, not the Backlog.** It was first filed into the Backlog, on the reasoning that a
+  feature drains and refills and only the owner knows when it is finished. In practice a parked
+  review waited on the owner to notice it, and that wait was the slow part of every feature. So it
+  is queued at NeedsPeerReview: one open review per feature means a second drain while it runs
+  finds it rather than filing another, a drain after it is done files a fresh pass over what has
+  landed since, and the review reads origin's feature branch at its own claim, so one filed early
+  is not stale.
 - **A review ticket, not the Classroom analysis.** The analysis is of one ticket's branch, gates
   that ticket's refinement, and feeds findings to a phase that can send the ticket back. A feature
   branch has no ticket of its own to send back; its findings become new fix tickets on the feature,

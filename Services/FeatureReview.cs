@@ -12,10 +12,12 @@ namespace Whetstone.Services;
 /// that live between two tickets were being found, by a person. This files a peer-review ticket
 /// over <c>&lt;base&gt;...feature/&lt;name&gt;</c>: the review track, unchanged, pointed at our own branch.
 /// <para>
-/// Filed into the Backlog, never into the queue: a feature drains and refills as its tickets are
-/// filed one at a time, and only the owner knows when it is finished. There is at most one open
-/// review of a feature; a second press, or a second drain, finds it rather than filing another.
-/// The review reads origin's feature branch at its own claim, so one filed early is not stale.
+/// Filed straight into the queue (NeedsPeerReview), not the Backlog: a review parked there waited
+/// for the owner to notice it, and the drain that files it is already the owner's sign that the
+/// work on the feature has landed. There is at most one open review of a feature; a second press,
+/// or a second drain while it is open, finds it rather than filing another - and a drain after it
+/// is done files a fresh pass over what has landed since. The review reads origin's feature
+/// branch at its own claim, so one filed early is not stale.
 /// </para>
 /// </summary>
 public class FeatureReview
@@ -90,7 +92,7 @@ public class FeatureReview
         }
 
         var t = await _tickets.CreateAsync(projectKey, TitlePrefix + feature, Describe(feature, projectBase, mine),
-            null, null, TicketPhase.Backlog, track: TicketTrack.Review,
+            null, null, TicketPhase.NeedsPeerReview, track: TicketTrack.Review,
             reviewTarget: new ReviewTarget { SourceBranch = feature, Repos = repos });
         return new Filed(t.Id, true, null);
     }

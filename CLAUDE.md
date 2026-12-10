@@ -224,8 +224,8 @@ because the next ticket of the feature forks from origin's copy; a merge left lo
 invisible to it. Never for a ticket on the project's base, and never under PR review.
 Because no pull request reads such a ticket, nothing reads the feature's tickets together until the
 feature's own pull request into the base: the merge of the feature's last open ticket files a
-peer-review ticket over the whole branch into the Backlog (`FeatureReview`,
-`docs/feature-review-plan.md`), for the owner to start before raising that pull request.
+peer-review ticket over the whole branch, queued at NeedsPeerReview (`FeatureReview`,
+`docs/feature-review-plan.md`), so it has run before the owner raises that pull request.
 
 ```bash
 pwsh -NoProfile -ExecutionPolicy Bypass -File data/worker-base.tests.ps1

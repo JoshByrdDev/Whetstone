@@ -216,7 +216,8 @@ public class FeatureBranchMergeTests : IDisposable
         Assert.True(filed.Created);
         var review = ctx.Tickets.AsNoTracking().Include(t => t.ReviewTarget).Single(t => t.Id == filed.TicketId);
         Assert.Equal(TicketTrack.Review, review.Track);
-        Assert.Equal(TicketPhase.Backlog, review.Phase);
+        // Queued, not parked in the Backlog: the drain is the sign the feature's work has landed.
+        Assert.Equal(TicketPhase.NeedsPeerReview, review.Phase);
         Assert.Equal(FeatureReview.TitlePrefix + Feature, review.Title);
         Assert.Equal(Feature, review.ReviewTarget!.SourceBranch);
         // Read against the project's base, which is what its pull request will target.
