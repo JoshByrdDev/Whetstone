@@ -206,6 +206,18 @@ public class StewardTools
         [Description("The choice, and the decision that settles it (#n), quoted.")] string answer) =>
         s.AnswerBlockAsync(project, ticketId, answer);
 
+    [McpServerTool(Name = "steward_put_found_first"), Description(
+        "Let a ticket a run found on another start before it. A ticket filed from another's run waits for that one (its " +
+        "finder) to merge; when the finder's merge is held at review because a check fails on what the found ticket fixes, " +
+        "the two wait on each other and neither moves. This lifts the found ticket's wait so it is claimed now; merge the " +
+        "finder once it has merged. Only the board's own found-on wait, only while the finder sits at NeedsReview with a " +
+        "merge check failed on the record. Do not put this on the owner's to-do list instead: it is yours.")]
+    public static Task<StewardReply> PutFoundFirst(StewardService s,
+        [Description("The project key.")] string project,
+        [Description("The found ticket - the one waiting, not its finder.")] int ticketId,
+        [Description("Why the finder cannot merge first: the check that failed and how this ticket fixes it.")] string because) =>
+        s.PutFoundFirstAsync(project, ticketId, because);
+
     [McpServerTool(Name = "steward_amend"), Description(
         "Correct a ticket that was itself wrong: a criterion that was false, two that disagree, testing set the wrong way, or a " +
         "resource its testing needs and was not given (a ticket blocked because its tester had no emulator is fixed here, then unblocked). " +
