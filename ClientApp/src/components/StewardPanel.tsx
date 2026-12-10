@@ -39,7 +39,7 @@ const MODES: { id: StewardMode; label: string; says: string }[] = [
   { id: 'off', label: 'Off', says: 'No steward. Nothing runs.' },
   { id: 'propose', label: 'Propose', says: 'It runs and decides, and only says what it would do.' },
   { id: 'manage', label: 'Manage', says: 'It files, answers and sends back. Every merge stays yours.' },
-  { id: 'full', label: 'Full', says: 'It also merges finished tickets into the base branch.' },
+  { id: 'full', label: 'Full', says: 'It also merges finished tickets: into their slice or the base, or into their feature branch, which the board pushes.' },
 ];
 
 export function StewardPanel({ events, state }: { events: HeartbeatEvent[]; state: DashboardState }) {

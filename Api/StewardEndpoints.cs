@@ -62,8 +62,10 @@ public static class StewardEndpoints
                 mode = cfg.StewardMode.ToString().ToLowerInvariant(),
                 modeSetting = cfg.StewardModeSetting.ToString().ToLowerInvariant(),
                 // Why full is not on offer, when it is not: said here so the page does not have to know the rule.
-                fullUnavailable = cfg.MergeInsteadOfPr && !cfg.IsTfvc ? null
-                    : "This project does not deliver by a local merge, so its steward never merges.",
+                // Asked of the same rule that clamps the mode (ProjectConfig.StewardMode): a slice project merges
+                // into the slice or the local base, a feature-branch project into the ticket's feature.
+                fullUnavailable = cfg.SliceBranchesOn || cfg.StewardOnFeatures ? null
+                    : "This project merges neither into slices nor into feature branches, so its steward never merges.",
                 // Open, or started from this page and not yet opened: its lock is taken only once the
                 // agent is up, and the page must not offer a second run in the seconds before that.
                 running = await steward.RunOpenAsync(project!) || runner.RunningProject == project,
