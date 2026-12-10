@@ -460,6 +460,8 @@ public static class StewardEndpoints
         q.TicketId,
         // The unit and decisions it asks about, when it is answered on the spec's own decisions.
         unit = q.PlanUnit,
+        // On a feature-branch project, the feature its answer decides for; such a project has no slices.
+        feature = q.Feature,
         decisions = (q.Decisions ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
             .Select(n => int.TryParse(n, out var i) ? i : 0).Where(i => i > 0),
         // What it bears on in the register, and which of those each option would change.

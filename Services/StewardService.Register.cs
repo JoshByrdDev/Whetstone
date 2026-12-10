@@ -41,6 +41,12 @@ public partial class StewardService
     private sealed class DecisionIndex : Dictionary<int, List<(int By, string Why)>>
     {
         public HashSet<int> Over { get; } = new();
+
+        /// <summary>
+        /// The feature branches with a ticket still open, on a feature-branch project: a feature's
+        /// decisions retire once none is. Null when not read, which retires none.
+        /// </summary>
+        public HashSet<string>? OpenFeatures { get; set; }
     }
 
     private static DecisionIndex ReplacedIndex(IEnumerable<StewardDecision> all)
@@ -59,6 +65,10 @@ public partial class StewardService
                      .Where(u => u.ProjectKey == projectKey && (u.ReleasedAt != null || u.AbandonedAt != null))
                      .Select(u => u.Unit).ToListAsync(ct))
             map.Over.Add(u);
+        if (Config(projectKey) is { StewardOnFeatures: true } cfg)
+            map.OpenFeatures = (await _db.Tickets.AsNoTracking()
+                    .Where(t => t.ProjectKey == projectKey && t.Phase != TicketPhase.Done && t.BaseBranch != null).ToListAsync(ct))
+                .Select(cfg.FeatureOf).OfType<string>().ToHashSet(StringComparer.Ordinal);
         return map;
     }
 
@@ -66,7 +76,9 @@ public partial class StewardService
         d.WithdrawnAt is not null ? new(Withdrawn, Array.Empty<(int, string)>())
         : replaced.TryGetValue(d.Number, out var by) ? new(Replaced, by)
         // The code is the decision now: a later slice that changes it simply decides again.
-        : !d.Convention && (d.RetiredAt is not null || d.PlanUnit is { } u && replaced.Over.Contains(u))
+        : !d.Convention && (d.RetiredAt is not null || d.PlanUnit is { } u && replaced.Over.Contains(u)
+                // A feature's decisions are over with the feature's last open ticket, as a slice's with its release.
+                || d.Feature is { } f && replaced.OpenFeatures is { } open && !open.Contains(f))
             ? new(Retired, Array.Empty<(int, string)>())
         : d.Provisional ? new(Provisional, Array.Empty<(int, string)>())
         : new(InForce, Array.Empty<(int, string)>());
@@ -96,24 +108,26 @@ public partial class StewardService
 
     /// <summary>
     /// What a question was about: the slice it named, else its ticket's slice, else a convention
-    /// when it said so. A question asked before slices were the top level may be about none.
+    /// when it said so. A question asked before slices were the top level may be about none. On a
+    /// feature-branch project, the feature its ticket was on when it was asked.
     /// </summary>
-    private async Task<(int? Unit, string? Outcomes)> AboutAsync(StewardQuestion q, CancellationToken ct)
+    private async Task<(int? Unit, string? Outcomes, string? Feature)> AboutAsync(StewardQuestion q, CancellationToken ct)
     {
-        if (q.Convention) return (null, null);
-        if (q.PlanUnit is { } u) return (u, null);
+        if (q.Convention) return (null, null, null);
+        if (q.Feature is { Length: > 0 } f) return (null, null, f);
+        if (q.PlanUnit is { } u) return (u, null, null);
         if (q.TicketId is { } id && await _db.Tickets.AsNoTracking().Where(t => t.Id == id && t.ProjectKey == q.ProjectKey)
                 .Select(t => new { t.PlanUnit, t.PlanOutcomes }).FirstOrDefaultAsync(ct) is { PlanUnit: not null } t)
-            return (t.PlanUnit, string.IsNullOrWhiteSpace(t.PlanOutcomes) ? null : t.PlanOutcomes);
-        return (null, null);
+            return (t.PlanUnit, string.IsNullOrWhiteSpace(t.PlanOutcomes) ? null : t.PlanOutcomes, null);
+        return (null, null, null);
     }
 
-    private static StewardDecision FromQuestion(StewardQuestion q, int number, (int? Unit, string? Outcomes) about, string? rule = null) => new()
+    private static StewardDecision FromQuestion(StewardQuestion q, int number, (int? Unit, string? Outcomes, string? Feature) about, string? rule = null) => new()
     {
         ProjectKey = q.ProjectKey, Number = number, Rule = rule ?? q.Answer ?? "", Source = StewardDecisionSource.Question,
         QuestionKey = q.Key, Question = q.Question, OptionsJson = q.OptionsJson,
-        Convention = about.Unit is null && q.Convention,
-        PlanUnit = about.Unit, Outcomes = about.Outcomes,
+        Convention = about.Unit is null && about.Feature is null && q.Convention,
+        PlanUnit = about.Unit, Outcomes = about.Outcomes, Feature = about.Unit is null ? about.Feature : null,
         MadeAt = q.AnsweredAt ?? q.AskedAt, DeliveredAt = DateTime.UtcNow,
     };
 
@@ -204,11 +218,12 @@ public partial class StewardService
         number = d.Number,
         rule = d.Rule,
         title = d.Title,
-        appliesTo = d.Convention ? "convention" : d.PlanUnit is not { } u ? "project"
+        appliesTo = d.Convention ? "convention" : d.Feature is { } f ? $"feature {f}" : d.PlanUnit is not { } u ? "project"
             : $"{(titles.TryGetValue(u, out var t) ? t : $"slice {u}")}{(d.Outcomes is { Length: > 0 } o ? $": {o}" : "")}",
         unit = d.PlanUnit,
         outcomes = d.Outcomes,
         convention = d.Convention,
+        feature = d.Feature,
         status = st.Name,
         provisionalUntil = !d.Provisional ? null : d.ProvisionalUnit is { } pu ? $"slice {pu} is built" : "the owner says",
         replaces = d.Replaces.Count == 0 ? null : d.Replaces.OrderBy(r => r.Number).Select(r => new { number = r.Number, why = r.Why }),
@@ -261,14 +276,17 @@ public partial class StewardService
     /// with <paramref name="history"/>, replaced, withdrawn and retired decisions too, each with what
     /// replaced it. With a slice, the slice's own, its parent's if it is built on one, and the
     /// conventions, nothing else; with an outcome as well, only those of the slice's that apply to it. A query looks in
-    /// the rule, the question and its options.
+    /// the rule, the question and its options. With a feature branch (a feature-branch project's),
+    /// that feature's own and the conventions, nothing else.
     /// </summary>
     public async Task<StewardReply> DecisionsAsync(string projectKey, string? query, int? unit = null, string? outcome = null,
-        bool history = false, CancellationToken ct = default)
+        bool history = false, string? feature = null, CancellationToken ct = default)
     {
         var cfg = Config(projectKey);
         if (Off(cfg, projectKey) is { } off) return off;
         if (outcome is not null && unit is null) return Refuse("bad-request", "An outcome is one unit's: name the unit too.");
+        feature = string.IsNullOrWhiteSpace(feature) ? null : feature.Trim();
+        if (feature is not null && unit is not null) return Refuse("bad-request", "A feature has no slices: name the feature or the unit, not both.");
 
         var all = await RegisterAsync(projectKey, track: false, ct);
         var replaced = await IndexAsync(projectKey, all, ct);
@@ -281,7 +299,9 @@ public partial class StewardService
             : null;
         var rows = all.Select(d => (d, st: StatusOf(d, replaced)))
             .Where(x => history || x.st.Name is InForce or Provisional)
-            .Where(x => unit is null || x.d.PlanUnit is null
+            // A feature sees its own and what is no feature's or slice's: the conventions.
+            .Where(x => feature is null || x.d.Feature == feature || (x.d.Feature is null && x.d.PlanUnit is null))
+            .Where(x => unit is null || (x.d.PlanUnit is null && x.d.Feature is null)
                 || (x.d.PlanUnit == parent)
                 || (x.d.PlanUnit == unit
                     && (o is null || x.d.Outcomes is null || x.d.Outcomes.Split(',').Any(y => y.Trim().Equals(o, StringComparison.OrdinalIgnoreCase)))))
@@ -368,6 +388,8 @@ public partial class StewardService
         Section("In force: conventions", standing.Where(x => x.d.Convention).Select(x => x.d));
         foreach (var g in standing.Where(x => x.d.PlanUnit is not null).GroupBy(x => x.d.PlanUnit!.Value).OrderBy(g => g.Key))
             Section($"In force: {(titles.TryGetValue(g.Key, out var t) ? t : $"slice {g.Key}")}", g.Select(x => x.d));
+        foreach (var g in standing.Where(x => x.d.Feature is not null).GroupBy(x => x.d.Feature!).OrderBy(g => g.Key, StringComparer.Ordinal))
+            Section($"In force: feature {g.Key}", g.Select(x => x.d));
         Section("Provisional", rows.Where(x => x.st.Name == Provisional).Select(x => x.d));
         return sb.ToString();
     }

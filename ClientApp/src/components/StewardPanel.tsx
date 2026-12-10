@@ -405,6 +405,12 @@ function OptionsCard({ project, q, onAnswer }: {
     <Panel tone={c}>
       <div style={{ font: `600 14px/1.4 ${BODY}`, color: 'var(--w-t100)' }}>{q.question}</div>
       <div style={{ font: `400 12.5px/1.55 ${BODY}`, color: 'var(--w-t400)', marginTop: 5 }}>{q.why}</div>
+      {q.feature && (
+        <div style={{ font: `400 11.5px ${BODY}`, color: 'var(--w-t500)', marginTop: 6, overflowWrap: 'anywhere' }}>
+          Decides for the feature <span style={{ color: 'var(--w-t300)' }}>{q.feature}</span>
+          {q.ticketId != null && <span> - asked about #{q.ticketId}</span>}
+        </div>
+      )}
 
       {q.ticketId != null && <StewardTicketFlags project={project} ticketId={q.ticketId} />}
 

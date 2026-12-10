@@ -313,7 +313,7 @@ public partial class StewardService
             // blocked when the reason was written may have been answered since.
             because = still.Count > 0 ? string.Join("; ", still) : "nothing in particular: a look at whether anything is left to file",
             noLongerSo = gone.Count > 0 ? gone : null,
-            newAnswers = fresh.Select(q => new { q.Key, q.Question, q.Answer }),
+            newAnswers = fresh.Select(q => new { q.Key, q.Question, q.Answer, ticket = q.TicketId, feature = q.Feature }),
             newInstructions = said.Select(e => e.Text)
                 .Concat(instructed.Select(i => $"[instruction {i.Id}] {i.Text} - until {i.Until}. Close it with steward_close_instruction when that comes.")),
             // Rulings of yours the owner has reversed since the last run that ended properly: stop
@@ -604,7 +604,7 @@ public partial class StewardService
                 }),
             // Open slices with outcomes left and nothing at all in hand for them.
             stalled = await StalledAsync(cfg!, plan, states, mine, waiting, ownerTodos, ct) is { Count: > 0 } st ? st : null,
-            waitingOnOwner = waiting.Select(q => new { q.Key, q.Question, q.HeldUp, asked = q.AskedAt }),
+            waitingOnOwner = waiting.Select(q => new { q.Key, q.Question, q.HeldUp, asked = q.AskedAt, ticket = q.TicketId, feature = q.Feature }),
             // The owner's to-do list for this project, open and waiting: what only they can do. Read it
             // before adding to it (owner_todo_add refuses a likely duplicate); closing one is theirs.
             ownerTodos = ownerTodos.Select(t => new
@@ -2096,6 +2096,24 @@ public partial class StewardService
         // the owner is handed an empty sheet.
         var asks = (a.Decisions ?? Array.Empty<int>()).Distinct().ToList();
         var story = a.Story;
+        // A feature-branch project has no slices: what an answer decides for is the feature its
+        // ticket is on, read from the ticket here, or - said so - every feature, as a convention.
+        string? aboutFeature = null;
+        if (cfg.StewardOnFeatures)
+        {
+            if (a.Unit is not null || a.Slice is not null || asks.Count > 0 || story is not null || a.Idea is not null)
+                return Refuse("bad-request", "This project works on feature branches and has no slices: ask about a feature's ticket "
+                    + "(ticketId), with no unit, slice, decisions, story or idea.");
+            if (a.TicketId is { } tid)
+            {
+                var (t, no) = await TicketOfAsync(projectKey, tid);
+                if (t is null) return no!;
+                if (!a.Convention) aboutFeature = cfg.FeatureOf(t);
+            }
+            else if (!a.Convention)
+                return Refuse("bad-request", "Say what the answer decides for: name the ticket that raised it (ticketId), and it decides "
+                    + "for that ticket's feature - or say it is a convention every feature keeps (convention).");
+        }
         if (asks.Count > 0 && a.Unit is null) return Refuse("bad-request", "Name the unit whose open decisions these are.");
         if (story is not null && a.Unit is null) return Refuse("bad-request", "A story is a slice's: name the slice (unit) it belongs to.");
         if (a.Unit is not null && asks.Count == 0 && story is null)
@@ -2136,7 +2154,7 @@ public partial class StewardService
             if (a.Convention && a.Unit is not null) return Refuse("bad-request", "A convention is every slice's: ask it without a unit.");
             if (a.Slice is { } sn && a.Unit is { } un && sn != un) return Refuse("bad-request", $"The unit is slice {un}: the slice it decides for is that one.");
         }
-        if (a.Idea is null && a.Unit is null)
+        if (a.Idea is null && a.Unit is null && !cfg.StewardOnFeatures)
         {
             var ticketUnit = a.TicketId is { } tid
                 ? await _db.Tickets.AsNoTracking().Where(t => t.Id == tid && t.ProjectKey == projectKey).Select(t => t.PlanUnit).FirstOrDefaultAsync(ct)
@@ -2217,6 +2235,7 @@ public partial class StewardService
             TicketId = a.TicketId,
             PlanUnit = a.Unit ?? aboutSlice,
             Convention = a.Convention,
+            Feature = aboutFeature,
             Decisions = asks.Count == 0 ? null : string.Join(",", asks),
             Touches = string.Join(",", touches),
             OptionChangesJson = changes.Count == 0 ? null : JsonSerializer.Serialize(changes, Json),
@@ -2231,7 +2250,9 @@ public partial class StewardService
             ?? $"the spec's picks for {string.Join(", ", asks.Select(n => $"#{n}"))}";
         var notice = _notify is null ? null : await _notify.SendAsync("steward_question",
             $"{cfg.DisplayName} needs a decision",
-            $"{a.Question.Trim()}\n\nI would pick: {pick}\n\nHeld up: {a.HeldUp.Trim()}\n\nAnswer it on the board, under Steward.", ct);
+            $"{a.Question.Trim()}\n\nI would pick: {pick}\n\nHeld up: {a.HeldUp.Trim()}"
+            + (aboutFeature is null ? "" : $"\n\nFor the feature {aboutFeature}")
+            + "\n\nAnswer it on the board, under Steward.", ct);
         return new StewardReply("asked", null, new { notice = notice is null ? "no notifier" : notice.Sent ? "sent" : notice.Message });
     }
 

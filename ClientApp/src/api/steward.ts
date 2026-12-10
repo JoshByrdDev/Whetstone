@@ -34,6 +34,8 @@ export interface StewardQuestion {
   ticketId?: number | null;
   /** The unit whose open decisions this asks about; with `decisions`, it is answered on those. */
   unit?: number | null;
+  /** On a feature-branch project, the feature branch its answer decides for (it has no slices). */
+  feature?: string | null;
   decisions?: number[];
   /** The register's decisions it bears on, with their rules, as the steward claimed when it asked. */
   touches?: { number: number; rule?: string | null }[];
@@ -419,6 +421,8 @@ export interface StewardDecision {
   /** A rule every slice keeps, never retired with one. */
   convention?: boolean;
   unit?: number | null;
+  /** On a feature-branch project, the feature branch it decides for, in place of a slice. */
+  feature?: string | null;
   outcomes?: string | null;
   status: DecisionStatus;
   provisionalUntil?: string | null;

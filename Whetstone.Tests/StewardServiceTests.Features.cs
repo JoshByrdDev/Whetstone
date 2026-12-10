@@ -306,4 +306,91 @@ public partial class StewardServiceTests
         Assert.Empty(_git.FeatureMerged);
         Assert.DoesNotContain((await Reload(id)).Comments, c => c.Author == AuthorKind.Steward);
     }
+
+    // ---- asking the owner on a project with no slices ------------------------------------
+
+    private static StewardAsk FeatureQuestion(int? ticketId, string key = "address-limit") => new(key,
+        "How many addresses can a customer save?", "The ticket blocked in refinement: its criteria need a number.",
+        new[] { new BlockOption("Five", "Enough for home, work and family", true), new BlockOption("No limit", "The list needs paging") },
+        "Saving addresses, blocked in refinement.", TicketId: ticketId, Touches: Array.Empty<int>());
+
+    [Fact]
+    public async Task A_feature_steward_asks_about_a_blocked_feature_ticket_and_the_answer_decides_for_its_feature()
+    {
+        ConfigureFeatures("full");
+        var blocked = await FeatureTicket(TicketPhase.Blocked);
+        var sibling = await FeatureTicket(TicketPhase.NeedsImplementation, title: "A customer can delete an address");
+        var elsewhere = await FeatureTicket(TicketPhase.NeedsImplementation, baseBranch: "feature/PROJ-9-gift-cards", title: "Gift cards");
+        await Begin();
+
+        // No slice and no convention: the ticket's feature is what it decides for.
+        Assert.Equal("asked", (await In(s => s.AskAsync("alpha", FeatureQuestion(blocked)))).Answer);
+        await using (var ctx = NewCtx())
+            Assert.Equal(Feature, (await ctx.StewardQuestions.SingleAsync(q => q.Key == "address-limit")).Feature);
+        Assert.Contains($"\"feature\":\"{Feature}\"", Json(await In(s => s.StatusAsync("alpha"))));
+        await In(s => s.EndAsync("alpha", "asked", true));
+
+        // The owner's answer, from the board, is a decision for that feature - and a reason to run.
+        Assert.Equal("recorded", (await In(s => s.OwnerAnswersAsync("alpha", "address-limit", "Five."))).Answer);
+        await using (var ctx = NewCtx())
+        {
+            var d = await ctx.StewardDecisions.SingleAsync(x => x.QuestionKey == "address-limit");
+            Assert.Equal(Feature, d.Feature);
+            Assert.Null(d.PlanUnit);
+            Assert.False(d.Convention);
+        }
+        Assert.True((await In0(s => s.DueAsync("alpha"))).Due);
+
+        // A later run on another of the feature's tickets reads it; another feature's does not.
+        var begun = Json(await Begin());
+        Assert.Contains("address-limit", begun);
+        var mine = Json(await In(s => s.DecisionsAsync("alpha", null, feature: Feature)));
+        Assert.Contains("Five.", mine);
+        Assert.Contains($"\"appliesTo\":\"feature {Feature}\"", mine);
+        Assert.DoesNotContain("Five.", Json(await In(s => s.DecisionsAsync("alpha", null, feature: "feature/PROJ-9-gift-cards"))));
+        Assert.True(sibling > 0 && elsewhere > 0);
+    }
+
+    [Fact]
+    public async Task A_feature_question_names_its_ticket_or_says_convention_and_never_a_slice()
+    {
+        ConfigureFeatures("full");
+        var blocked = await FeatureTicket(TicketPhase.Blocked);
+        var onBase = await FeatureTicket(TicketPhase.Blocked, baseBranch: null, title: "A fix on the base");
+        await Begin();
+
+        var none = await In(s => s.AskAsync("alpha", FeatureQuestion(null)));
+        Assert.Equal("bad-request", none.Answer);
+        Assert.Contains("ticketId", none.Why);
+        Assert.Equal("bad-request", (await In(s => s.AskAsync("alpha", FeatureQuestion(blocked, "with-slice") with { Slice = 1 }))).Answer);
+        // A ticket on the base is the owner's, so nothing is asked about it.
+        Assert.Equal("not-yours", (await In(s => s.AskAsync("alpha", FeatureQuestion(onBase, "on-base")))).Answer);
+
+        // A rule every feature keeps is a convention, ticket or no.
+        Assert.Equal("asked", (await In(s => s.AskAsync("alpha", FeatureQuestion(null, "every-feature") with { Convention = true }))).Answer);
+        await In(s => s.OwnerAnswersAsync("alpha", "every-feature", "Five."));
+        await using var ctx = NewCtx();
+        var d = await ctx.StewardDecisions.SingleAsync(x => x.QuestionKey == "every-feature");
+        Assert.True(d.Convention);
+        Assert.Null(d.Feature);
+    }
+
+    [Fact]
+    public async Task A_features_decisions_retire_once_none_of_its_tickets_is_open()
+    {
+        ConfigureFeatures("full");
+        var blocked = await FeatureTicket(TicketPhase.Blocked);
+        await Begin();
+        await In(s => s.AskAsync("alpha", FeatureQuestion(blocked)));
+        await In(s => s.OwnerAnswersAsync("alpha", "address-limit", "Five."));
+        Assert.Contains("\"status\":\"inForce\"", Json(await In(s => s.DecisionsAsync("alpha", null, feature: Feature))));
+
+        await using (var ctx = NewCtx())
+        {
+            (await ctx.Tickets.SingleAsync(t => t.Id == blocked)).Phase = TicketPhase.Done;
+            await ctx.SaveChangesAsync();
+        }
+        Assert.DoesNotContain("Five.", Json(await In(s => s.DecisionsAsync("alpha", null, feature: Feature))));
+        Assert.Contains("\"status\":\"retired\"", Json(await In(s => s.DecisionsAsync("alpha", null, feature: Feature, history: true))));
+    }
 }

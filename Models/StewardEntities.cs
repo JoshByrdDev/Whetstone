@@ -75,6 +75,13 @@ public class StewardQuestion
     /// </summary>
     public bool Convention { get; set; }
 
+    /// <summary>
+    /// On a feature-branch project (<c>ProjectConfig.StewardOnFeatures</c>), the feature branch its
+    /// answer decides for: its ticket's (<c>ProjectConfig.FeatureOf</c>), read when it is asked. Such
+    /// a project has no slices, so this stands where <see cref="PlanUnit"/> would. Never with a unit.
+    /// </summary>
+    public string? Feature { get; set; }
+
     /// <summary>Those decisions' numbers, comma separated, in the order asked.</summary>
     public string? Decisions { get; set; }
 
@@ -525,6 +532,14 @@ public class StewardDecision
     /// section 4). Never with a unit. Every new decision is either this or a slice's.
     /// </summary>
     public bool Convention { get; set; }
+
+    /// <summary>
+    /// On a feature-branch project, the feature branch it decides for: an answer to a question about
+    /// one of that feature's tickets holds for every ticket of the feature. Never with a unit, never
+    /// a convention. It retires, as a slice's does when the slice is released, once no ticket of the
+    /// feature is open - derived, never written.
+    /// </summary>
+    public string? Feature { get; set; }
 
     /// <summary>
     /// Provisional: in force only until a named point. With <see cref="ProvisionalUnit"/>, until that
