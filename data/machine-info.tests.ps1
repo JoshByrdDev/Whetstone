@@ -1,5 +1,5 @@
 # Exercises data/machine-info.ps1: what a worker host reports about its hardware and its load, on
-# macOS and on Windows, from captured command output (data/machine-fixtures/ - the C# tests of
+# macOS, Windows and Linux, from captured command output (data/machine-fixtures/ - the C# tests of
 # Services/MachineInfo.cs parse the same files, so both collectors read them the same way). Then
 # one live reading of this machine, which only checks that the shape is there.
 #
@@ -137,6 +137,41 @@ Check 'windows load: docker with nothing running is zero' "$($load.dockerMemUsed
 $script:MachineLoads = 0
 $load = Get-MachineLoad -DataRoot 'C:\x' -Os 'windows' -Docker $false -Now $t0
 Check 'docker left alone when told to be' "[$($load.dockerMemUsedMb)]" '[]'
+
+# ---- Linux (a worker host in WSL's Ubuntu; fixtures captured there) ----
+
+Check 'proc/stat: busy share between the two readings' (Read-ProcStatCpuPct (Fixture 'linux-proc-stat.txt')) 15.1
+Check 'proc/stat: one reading is no reading' "[$(Read-ProcStatCpuPct 'cpu  1 2 3 4 5 6 7 8 9 10')]" '[]'
+Check 'cpuinfo: two threads of a core are one core' (Read-CpuinfoPhysicalCores (Fixture 'linux-cpuinfo.txt')) 2
+Check 'cpuinfo: no core ids is no reading' "[$(Read-CpuinfoPhysicalCores "processor : 0`nmodel name : X")]" '[]'
+Check 'os-release under WSL says so' (Read-LinuxOsVersion (Fixture 'linux-os-release.txt') (Fixture 'linux-proc-version.txt')) 'Ubuntu 24.04.5 LTS (WSL)'
+Check 'os-release on a plain kernel does not' (Read-LinuxOsVersion (Fixture 'linux-os-release.txt') 'Linux version 6.8.0-49-generic') 'Ubuntu 24.04.5 LTS'
+
+$lin = @{
+    'file:/proc/cpuinfo' = (Fixture 'linux-cpuinfo.txt'); 'file:/proc/meminfo' = (Fixture 'linux-meminfo.txt')
+    'file:/etc/os-release' = (Fixture 'linux-os-release.txt'); 'file:/proc/version' = (Fixture 'linux-proc-version.txt')
+    'cmd:uname -m' = "x86_64`n"; 'df' = (Fixture 'linux-df.txt'); 'proc-stat' = (Fixture 'linux-proc-stat.txt')
+    'tool:node' = "v24.18.1`n"; 'tool:pwsh' = "PowerShell 7.6.11`n"
+    'docker-info' = (Fixture 'docker-info.txt'); 'docker-stats' = (Fixture 'docker-stats.txt')
+}
+$script:ProbeOverride = { param($Key, $Path) $lin[$Key] }
+$inv = Get-MachineInventory -DataRoot '/home/me/whetstone/data' -Os 'linux'
+Check 'linux: CPU model' $inv.cpuModel 'AMD Ryzen AI 9 HX PRO 370 w/ Radeon 890M'
+Check 'linux: physical cores from cpuinfo' $inv.physicalCores 2
+Check 'linux: RAM from meminfo' $inv.ramMb 27882
+Check 'linux: os and version' "$($inv.os) / $($inv.osVersion)" 'Linux / Ubuntu 24.04.5 LTS (WSL)'
+Check 'linux: arch from uname' $inv.arch 'x86_64'
+Check 'linux: disk size from df, kind unknown' "$($inv.diskTotalGb) [$($inv.diskKind)]" '1006.9 []'
+
+$script:MachineNet = $null; $script:MachineLoads = 0
+$load = Get-MachineLoad -DataRoot '/home/me/whetstone/data' -Os 'linux' -Now $t0
+Check 'linux load: CPU' $load.cpuPct 15.1
+Check 'linux load: available of total' "$($load.memAvailMb)/$($load.memTotalMb)" '23781/27882'
+Check 'linux load: swap in use' $load.swapUsedMb 3
+Check 'linux load: plenty available is normal' $load.pressure 0
+Check 'linux load: disk free' $load.diskFreeGb 949.7
+Check 'linux load: docker read' $load.dockerMemUsedMb 1660
+$script:ProbeOverride = { param($Key, $Path) $win[$Key] }
 
 # ---- What the board receives ----
 

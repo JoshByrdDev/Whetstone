@@ -154,7 +154,7 @@ try {
         -DefaultBase 'trunk' -TicketBase 'slice/13-cards')
     Check 'ticket base: the set of one takes it' $sliceOne[0].baseBranch 'slice/13-cards'
     $sliceSeveral = @(Get-RepoMembers -Project ([pscustomobject]@{
-        projectPath = 'C:\Repos\Alpha'; baseBranch = 'develop'
+        projectPath = $reposRoot; baseBranch = 'develop'
         repos = @([pscustomobject]@{ dir = 'alpha-api'; baseBranch = 'main' }, [pscustomobject]@{ dir = 'alpha-infra'; readOnly = $true })
     }) -DefaultBase 'trunk' -TicketBase 'slice/13-cards')
     Check 'ticket base: a writable member takes it over its own' $sliceSeveral[0].baseBranch 'slice/13-cards'

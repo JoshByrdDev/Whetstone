@@ -5,11 +5,13 @@
 # samples (docs/machine-limits-plan.md). The board host reads its own in C# (Services/MachineProbe.cs)
 # into the same shape - field names here are that contract, so a rename is a rename on both sides.
 #
-# pwsh 7 on Windows and macOS. A field this machine cannot read is $null, never a guess.
+# pwsh 7 on Windows, macOS and Linux. A field this machine cannot read is $null, never a guess.
+# Linux is a worker host's only (a board host is Windows or macOS), so its readings have no C#
+# twin in MachineProbe.cs; they fill the same fields from /proc.
 #
 # Every outside command goes through Invoke-Probe, keyed by what it reads. The tests set
-# $script:ProbeOverride to a scriptblock that answers those keys with captured output, so both
-# operating systems are tested on either (data/machine-info.tests.ps1, data/machine-fixtures/).
+# $script:ProbeOverride to a scriptblock that answers those keys with captured output, so every
+# operating system is tested on any (data/machine-info.tests.ps1, data/machine-fixtures/).
 #
 # ASCII ONLY - see heartbeat-common.ps1.
 # ============================================================
@@ -25,7 +27,7 @@ $MachineTools = @('node', 'pnpm', 'dotnet', 'pwsh', 'git', 'docker', 'claude')
 # supervisor still starts the runner on 5.1 - which read every Windows machine as 'other' and
 # sent a load with nothing in it but the network and docker.
 function Get-MachineOs {
-    if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'windows' } elseif ($IsMacOS) { 'macos' } else { 'other' }
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'windows' } elseif ($IsMacOS) { 'macos' } elseif ($IsLinux) { 'linux' } else { 'other' }
 }
 
 # One outside reading, by key. Returns text for a command, objects for a CIM class, $null when it
@@ -45,6 +47,13 @@ function Invoke-Probe {
                 return ($out | Out-String)
             }
             'df' { return (& df -k $Path 2>$null | Out-String) }
+            # A Linux kernel file (/proc/meminfo, /etc/os-release), as text.
+            'file' { return [IO.File]::ReadAllText($arg) }
+            # /proc/stat twice, a second apart: CPU use is the difference, as top -l 2 is on a Mac.
+            'proc-stat' {
+                $a = [IO.File]::ReadAllText('/proc/stat'); Start-Sleep -Seconds 1
+                return ($a + "`n--`n" + [IO.File]::ReadAllText('/proc/stat'))
+            }
             'diskutil' { return (& diskutil info $Path 2>$null | Out-String) }
             'docker-info' {
                 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { return $null }
@@ -60,7 +69,12 @@ function Invoke-Probe {
             }
             'tool' {
                 if (-not (Get-Command $arg -ErrorAction SilentlyContinue)) { return $null }
-                return (& $arg --version 2>$null | Select-Object -First 1 | Out-String)
+                # A corepack shim (pnpm, yarn) that has not fetched its version yet asks "Do you want
+                # to continue? [Y/n]" and waits on stdin for good - which froze a runner's readings.
+                $prompt = $env:COREPACK_ENABLE_DOWNLOAD_PROMPT
+                $env:COREPACK_ENABLE_DOWNLOAD_PROMPT = '0'
+                try { return (& $arg --version 2>$null | Select-Object -First 1 | Out-String) }
+                finally { $env:COREPACK_ENABLE_DOWNLOAD_PROMPT = $prompt }
             }
             'cim' { return @(Get-CimInstance -ClassName $arg -ErrorAction Stop) }
             'win-version' {
@@ -173,6 +187,56 @@ function Read-Version { param([string]$Text)
     return $null
 }
 
+# ---- Linux: /proc and /etc/os-release. No C# twin: a board host is never Linux. ----
+
+# /proc/meminfo as kB by name (MemTotal, MemAvailable, SwapTotal, SwapFree, ...).
+function Read-ProcMeminfo { param([string]$Text)
+    $m = @{}
+    foreach ($x in [regex]::Matches("$Text", '(?m)^(\w+):\s+(\d+)\s*kB')) { $m[$x.Groups[1].Value] = [long]$x.Groups[2].Value }
+    return $m
+}
+
+# CPU busy over the two /proc/stat readings the 'proc-stat' probe joins with a '--' line: the
+# first 'cpu ' line of each, idle and iowait counted as not busy.
+function Read-ProcStatCpuPct { param([string]$Text)
+    $ms = [regex]::Matches("$Text", '(?m)^cpu\s+(.+)$')
+    if ($ms.Count -lt 2) { return $null }
+    $ticks = foreach ($i in 0, ($ms.Count - 1)) {
+        $v = @($ms[$i].Groups[1].Value.Trim() -split '\s+' | ForEach-Object { [long]$_ })
+        if ($v.Count -lt 5) { return $null }
+        @{ total = [long](($v | Select-Object -First 8 | Measure-Object -Sum).Sum); idle = $v[3] + $v[4] }
+    }
+    $total = $ticks[1].total - $ticks[0].total
+    if ($total -le 0) { return $null }
+    return [math]::Round(100.0 * ($total - ($ticks[1].idle - $ticks[0].idle)) / $total, 1)
+}
+
+function Read-CpuinfoModel { param([string]$Text)
+    if ("$Text" -match '(?m)^model name\s*:\s*(.+)$') { return $Matches[1].Trim() }
+    return $null
+}
+
+# Physical cores: distinct (physical id, core id) pairs. $null where the kernel does not say
+# (some virtual machines list neither).
+function Read-CpuinfoPhysicalCores { param([string]$Text)
+    $seen = @{}
+    foreach ($block in ("$Text" -split '(?:\r?\n){2,}')) {
+        $p = if ($block -match '(?m)^physical id\s*:\s*(\d+)') { $Matches[1] } else { $null }
+        $c = if ($block -match '(?m)^core id\s*:\s*(\d+)') { $Matches[1] } else { $null }
+        if ($null -ne $p -and $null -ne $c) { $seen["$p/$c"] = 1 }
+    }
+    if ($seen.Count -eq 0) { return $null }
+    return [long]$seen.Count
+}
+
+# "Ubuntu 24.04.5 LTS", from PRETTY_NAME; " (WSL)" added when the kernel is WSL's, which matters to
+# anyone reading the numbers: its CPUs and memory are a virtual machine's share of the computer's.
+function Read-LinuxOsVersion { param([string]$OsRelease, [string]$KernelVersion)
+    $name = if ("$OsRelease" -match '(?m)^PRETTY_NAME="?([^"\r\n]+)"?') { $Matches[1].Trim() } else { $null }
+    if ($name -and "$KernelVersion" -match '(?i)microsoft') { $name += ' (WSL)' }
+    return $name
+}
+
 # Windows has no single pressure reading: under 10% of RAM available warns, under 5% is critical.
 # macOS gives one, kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical.
 function Get-PressureFromAvailable { param($AvailMb, $TotalMb)
@@ -234,6 +298,19 @@ function Get-MachineInventory {
         $d = Invoke-Probe 'drive' $DataRoot
         if ($d) { $r.diskTotalGb = [math]::Round($d.total / 1GB, 1) }
     }
+    elseif ($Os -eq 'linux') {
+        $cpuinfo = Invoke-Probe 'file:/proc/cpuinfo'
+        $r.cpuModel = Read-CpuinfoModel $cpuinfo
+        $r.physicalCores = Read-CpuinfoPhysicalCores $cpuinfo
+        $mem = Read-ProcMeminfo (Invoke-Probe 'file:/proc/meminfo')
+        if ($mem.ContainsKey('MemTotal')) { $r.ramMb = [long][math]::Floor($mem.MemTotal / 1024) }
+        $r.os = 'Linux'
+        $r.osVersion = Read-LinuxOsVersion (Invoke-Probe 'file:/etc/os-release') (Invoke-Probe 'file:/proc/version')
+        $m = "$(Invoke-Probe 'cmd:uname -m')".Trim()
+        if ($m) { $r.arch = $m }
+        # diskKind stays $null: a WSL disk is a virtual one, and /sys's rotational flag says nothing true about it.
+        $r.diskTotalGb = Read-DfGb (Invoke-Probe 'df' $DataRoot) 1
+    }
     if ($Docker) {
         $di = Read-DockerInfo (Invoke-Probe 'docker-info')
         $r.dockerCpus = $di.cpus; $r.dockerMemMb = $di.memMb
@@ -275,6 +352,15 @@ function Get-MachineLoad {
         $r.pressure = Get-PressureFromAvailable $r.memAvailMb $r.memTotalMb
         $d = Invoke-Probe 'drive' $DataRoot
         if ($d) { $r.diskFreeGb = [math]::Round($d.free / 1GB, 1) }
+    }
+    elseif ($Os -eq 'linux') {
+        $r.cpuPct = Read-ProcStatCpuPct (Invoke-Probe 'proc-stat')
+        $mem = Read-ProcMeminfo (Invoke-Probe 'file:/proc/meminfo')
+        if ($mem.ContainsKey('MemAvailable')) { $r.memAvailMb = [long][math]::Floor($mem.MemAvailable / 1024) }
+        if ($mem.ContainsKey('MemTotal')) { $r.memTotalMb = [long][math]::Floor($mem.MemTotal / 1024) }
+        if ($mem.ContainsKey('SwapTotal') -and $mem.ContainsKey('SwapFree')) { $r.swapUsedMb = [long][math]::Floor(($mem.SwapTotal - $mem.SwapFree) / 1024) }
+        $r.pressure = Get-PressureFromAvailable $r.memAvailMb $r.memTotalMb
+        $r.diskFreeGb = Read-DfGb (Invoke-Probe 'df' $DataRoot) 3
     }
     # Bytes in and out since the last reading, as kilobits a second.
     $net = Invoke-Probe 'net'

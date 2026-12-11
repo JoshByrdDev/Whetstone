@@ -1,0 +1,2 @@
+Filesystem      1K-blocks    Used Available Use% Mounted on
+/dev/sdf       1055762868 6174784 995884612   1% /

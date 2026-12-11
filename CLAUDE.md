@@ -35,8 +35,11 @@ things that are *not* discoverable from the code in front of you.
   On a Mac the launcher is `Start-Whetstone.command` (`open` it, or double-click it in Finder, which
   hands it to Terminal), and the restart script is started under `nohup` rather than explorer.
 - Editing `ClientApp/tailwind.config.js` needs a Vite restart; a reload silently serves the old CSS.
-- The fleet runs on PowerShell 7 (`pwsh`) only, on Windows and macOS; 5.1 is not a fallback
-  (`PowerShellHost`, `Get-PsHost`). `.ps1` files under `data/` still stay pure ASCII: a TFVC repo's
+- The fleet runs on PowerShell 7 (`pwsh`) only, on Windows and macOS, and a worker host may also
+  be Linux (WSL's Ubuntu, `docs/worker-host-setup.md`); 5.1 is not a fallback
+  (`PowerShellHost`, `Get-PsHost`). Linux is in addition to the others, never instead: worker-host
+  code splits Windows from not-Windows, so a change made for a Mac reaches Linux, and is tested there
+  by running the `data/*.tests.ps1` suites under the distro's `pwsh`. `.ps1` files under `data/` still stay pure ASCII: a TFVC repo's
   own hook and an older runner supervisor may still start one on 5.1, which parses them as cp1252.
 - Classroom walkthroughs are voiced by Kokoro under Node from `data/narrator/`. Run `npm install` there
   once per machine (its first run also downloads the ~90MB voice model); without it a walkthrough is

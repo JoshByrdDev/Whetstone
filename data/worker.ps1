@@ -688,6 +688,10 @@ function Get-WorktreeMap {
 # on PATH APPENDED, not prepended - usr\bin also carries find.exe and sort.exe, which must not
 # shadow Windows' own. $null when git has no usr\bin beside it.
 function Get-GitUsrBin {
+    # Git for Windows' own usr\bin; there is none elsewhere. Asked of the edition rather than of
+    # $OnWindows, which a caller that lifts this function may not have. On Linux git's exec path is
+    # /usr/lib/git-core, three folders above which is nothing, and Join-Path refuses that.
+    if (-not ($IsWindows -or $PSVersionTable.PSEdition -ne 'Core')) { return $null }
     $execPath = git --exec-path 2>$null
     if (-not $execPath) { return $null }
     # <git>\mingw64\libexec\git-core -> <git>\usr\bin
@@ -793,8 +797,17 @@ function Invoke-SetupCommand {
     try {
         # The parentheses take the 2>&1 to every command in "a && b".
         $shell = Get-SetupShell -Script "( $Command ) 2>&1"
+        $stdin = @{ RedirectStandardInput = $inFile }
+        if ($shell.Name -eq 'sh') {
+            # Off Windows the shell reads /dev/null itself. pwsh on Unix copies a redirected input
+            # file into the child's stdin after starting it, and a command that has already exited
+            # (an echo, a quick cp) breaks that pipe - the setup "failed" with "Broken pipe" though
+            # it ran.
+            $shell = Get-SetupShell -Script "( $Command ) 2>&1 < /dev/null"
+            $stdin = @{}
+        }
         $p = Start-Process -FilePath $shell.Exe -ArgumentList $shell.Args -WorkingDirectory $WorkDir `
-            -RedirectStandardOutput $outFile -RedirectStandardInput $inFile -NoNewWindow -PassThru
+            -RedirectStandardOutput $outFile -NoNewWindow -PassThru @stdin
         try { $null = $p.Handle } catch { }
         $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
         $lastOutput = Get-Date

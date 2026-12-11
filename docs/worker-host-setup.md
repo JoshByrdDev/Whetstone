@@ -211,6 +211,52 @@ Phase 1 sends a worker host only `speculate`, `implement` and `refine`. QA stays
     Check: the runner's log (`C:\Whetstone\data\logs\heartbeat-<date>.log`) says
     `Runner 'bravo-host' on commit ...`, and the board's fleet view shows its berths.
 
+## A Linux worker host (Ubuntu under WSL)
+
+A worker host can be Linux as well as Windows or macOS; a board host stays Windows or macOS. The
+reason to want one is speed on a Windows computer: the same project's work, run in WSL's Ubuntu on
+its own Linux filesystem instead of on Windows, installs packages 3-4x faster, starts processes
+in milliseconds instead of 35-130 ms, keeps Defender out of every file read, and ran a database
+test file about 20-25% faster at the same load. It is additive: a Windows worker host is set up and
+runs exactly as above. Steps 6-12 change as follows; the board host's steps (1-5) do not.
+
+- **The distro.** `wsl --install -d Ubuntu-24.04 --no-launch`, then `wsl -d Ubuntu-24.04` once to
+  make its user. Everything below runs inside it, as that user, with every path on the distro's own
+  disk (`/home/<you>/...`), never under `/mnt/c`: a checkout or clone on the Windows drive gives
+  back everything this was for.
+- **Tools (step 6).** `git`, PowerShell 7 (`pwsh`, Microsoft's package or its release tarball),
+  Node (with `corepack enable` for pnpm, or pnpm itself), and the agent CLI, signed in here with
+  the account's own login (`claude`, then `/login`). Sign in inside the distro; never copy a
+  `.credentials.json` across from Windows. The project's own needs come next, as on any host.
+- **Docker.** The project's stack can stay in Docker Desktop on Windows: the distro reaches a port
+  Docker Desktop publishes at `localhost`, and measured no slower than a Docker Engine run inside
+  the distro. Turn on Docker Desktop's WSL integration for the distro if the runs use the `docker`
+  CLI themselves.
+- **Reaching the board host (steps 7-8).** No SMB share and no `cmdkey`: clone over SSH, with a
+  key made in the distro and added to the board host's account for its git. `git clone
+  ssh://BOARD/path/to/Whetstone ~/Whetstone`, and each project with `-o board` as in step 10.
+- **Paths (steps 9-11).** As written, with Linux paths: `~/Whetstone/data/config.json`,
+  `~/Whetstone/data/host.json` with `"path": "/home/<you>/src/alpha"`. The first `-Once` check is
+  `pwsh -File ~/Whetstone/data/runner.ps1 -Once`.
+- **Starting it (step 12).** A distro does not start by itself, and it stops when nothing from
+  Windows holds it open. So the Task Scheduler task on Windows starts it, as before, with this action:
+
+  ```
+  pwsh.exe -WindowStyle Hidden -Command "wsl.exe -d Ubuntu-24.04 -- bash -lc 'pwsh -NoProfile -File ~/Whetstone/data/runner.ps1'"
+  ```
+
+  Windows' `pwsh` is there only to hide the console; `wsl.exe` staying open is what keeps the
+  distro up. `bash -lc` gives the runner the login shell's PATH, which is where the agent CLI's
+  installer put it. The rest of step 12's settings stand. The runner has no scheduled task of its own to
+  find from inside the distro, so it never edits this one.
+- **Day to day.** The same, from inside the distro: `~/Whetstone/data/runner.stop` stops it, and
+  the runner follows the board host's commit by itself. `Update-Runner.bat` is Windows': on this
+  host, when the runner cannot update itself, create `runner.stop`, wait for it to exit,
+  `git -C ~/Whetstone pull --ff-only`, and run the Windows task again.
+- **Limits.** The distro shares WSL's one virtual machine, by default half the computer's RAM, with
+  Docker Desktop. `free -g` in the distro is what the board's capacity sees, and its card says
+  `Linux / Ubuntu ... (WSL)`.
+
 ## The first live run
 
 13. Set `slots: 1` and a single project. File a small, low-stakes ticket and let it go through
