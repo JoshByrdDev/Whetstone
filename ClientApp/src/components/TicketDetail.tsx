@@ -27,7 +27,6 @@ import { PrototypeCaptures } from './PrototypeCaptures';
 import { usePop } from '../hooks/usePop';
 import { CloseUnneeded, resolutionLabel } from './CloseUnneeded';
 import { RemovedShot } from './RemovedShot';
-import { FeatureReportModal } from './FeatureReportModal';
 
 const PROGRESS_LIMIT = 4;
 
@@ -91,7 +90,6 @@ export function TicketDetail({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
-  const [featureOpen, setFeatureOpen] = useState(false);
   // Opens upward, off the foot of the drawer, so it arrives from below.
   const move = usePop(moveOpen);
   const [showAllProgress, setShowAllProgress] = useState(false);
@@ -451,14 +449,13 @@ export function TicketDetail({
                 owner is when they are deciding whether the feature is ready for its pull request. */}
             {featureOf(t) && (
               <button
-                onClick={() => setFeatureOpen(true)}
+                onClick={() => window.dispatchEvent(
+                  new CustomEvent('open-classroom', { detail: { project: t.projectKey, feature: featureOf(t) } }),
+                )}
                 className="self-start text-[11px] text-indigo-400/80 hover:text-indigo-300 transition-colors"
               >
-                Read the feature's report &rarr;
+                Read the feature's report in the Classroom &rarr;
               </button>
-            )}
-            {featureOpen && featureOf(t) && (
-              <FeatureReportModal project={t.projectKey} feature={featureOf(t)!} onClose={() => setFeatureOpen(false)} />
             )}
 
             {/* Work items. The agent walks this list top to bottom (and back up when it reworks

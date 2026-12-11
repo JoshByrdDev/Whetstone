@@ -19,6 +19,7 @@ import { HeaderUsage } from './components/ClaudeUsage';
 import { HistoryPanel } from './components/HistoryPanel';
 import { MetricsPanel } from './components/metrics/MetricsPanel';
 import { Classroom } from './components/Classroom';
+import type { ClassroomAsk } from './api/classroom';
 import { StewardPanel } from './components/StewardPanel';
 import { OwnerTodos } from './components/OwnerTodos';
 import { ownerTodoCount } from './api/ownerTodos';
@@ -117,7 +118,7 @@ export default function App() {
       .then((j: { projects?: unknown[] } | null) => setIntake((j?.projects?.length ?? 0) > 0))
       .catch(() => { /* no tab is the safe answer */ });
   }, []);
-  const [classroomTicket, setClassroomTicket] = useState<number | null>(null);
+  const [classroomAsk, setClassroomAsk] = useState<ClassroomAsk | null>(null);
   // What is yours to do, counted where every page can see it: an item an agent added overnight is
   // exactly the kind of thing nobody opens a tab to look for.
   const [todoCount, setTodoCount] = useState(0);
@@ -208,10 +209,14 @@ export default function App() {
   // event rather than a callback threaded through Board -> TicketCard -> TicketDetail: one listener
   // here against one dispatch there, instead of three components carrying a prop none of them use.
   useEffect(() => {
+    // The same event carries a feature report, read in the Classroom's viewer rather than over the
+    // board - and is also sent from inside the Classroom (a feature report's ticket rows), so each
+    // ask is a fresh object the open page sees change.
     const open = (e: Event) => {
-      const id = (e as CustomEvent<{ ticketId: number }>).detail?.ticketId;
-      if (typeof id !== 'number') return;
-      setClassroomTicket(id);
+      const d = (e as CustomEvent<ClassroomAsk>).detail;
+      if (d?.feature && d.project) setClassroomAsk({ project: d.project, feature: d.feature });
+      else if (typeof d?.ticketId === 'number') setClassroomAsk({ ticketId: d.ticketId });
+      else return;
       go('classroom');
     };
     window.addEventListener('open-classroom', open);
@@ -322,7 +327,7 @@ export default function App() {
           {tab === 'recon' && <ReconPanel state={state} />}
           {tab === 'intake' && <IntakePanel state={state} />}
 
-          {tab === 'classroom' && <Classroom initialTicketId={classroomTicket} />}
+          {tab === 'classroom' && <Classroom ask={classroomAsk} />}
 
           {tab === 'heartbeat' && (
             <div className={`max-w-7xl mx-auto py-4 ${narrow ? 'px-3' : 'px-6'}`}>

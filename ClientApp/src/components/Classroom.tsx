@@ -13,11 +13,14 @@ import {
   getRunStatus, getStudiableTickets, queueAnalysis,
 } from '../api/classroom';
 import type {
-  Analysis, Bounce, ClassroomTicket, JourneyLeg, Lens, QueueItem, RunOutcome, RunStatus, StudiableTicket,
+  Analysis, Bounce, ClassroomAsk, ClassroomTicket, JourneyLeg, Lens, QueueItem, RunOutcome, RunStatus, StudiableTicket,
 } from '../api/classroom';
 import { PHASE_LABEL } from '../types/tickets';
 import type { Comment, Phase, Track } from '../types/tickets';
 import { RemovedShot } from './RemovedShot';
+import { UnitReport } from './UnitReport';
+import { getFeatures } from '../api/unitReports';
+import type { FeatureListItem } from '../api/unitReports';
 
 // The sidebar reads furthest-along first: the pipeline order, reversed. Done is the exception — it is
 // finished, not urgent, so it sinks below Backlog rather than topping the list. PHASE_LABEL's keys are
@@ -51,8 +54,8 @@ const phaseRank = (phase: string) =>
  * thing doing one thing, and a control that moves house when you press it is a control you have to
  * find again. The chevrons and the hover nudge both point the way the column is about to go.
  */
-function PickerToggle({ open, running, waiting, onToggle }: {
-  open: boolean; running: boolean; waiting: number; onToggle: () => void;
+function PickerToggle({ open, running, waiting, noun, onToggle }: {
+  open: boolean; running: boolean; waiting: number; noun: string; onToggle: () => void;
 }) {
   const busy = running || waiting > 0;
   return (
@@ -60,7 +63,7 @@ function PickerToggle({ open, running, waiting, onToggle }: {
       onClick={onToggle}
       title={!open && busy
         ? `${running ? 'An analysis is running' : 'Queued'}${waiting > 0 ? ` — ${waiting} waiting` : ''}. Open the queue.`
-        : open ? 'Collapse the ticket list' : 'Show the full ticket list'}
+        : open ? `Collapse the ${noun} list` : `Show the full ${noun} list`}
       /* The nudge points the way the column is about to go, so one control reads as two
          directions without becoming two controls. `--w-nudge` is the motion layer's own travel
          distance, so overriding it here changes the direction and nothing else. */
@@ -70,7 +73,7 @@ function PickerToggle({ open, running, waiting, onToggle }: {
       <span className="font-mono group-hover:text-indigo-300 transition-colors">
         {open ? '‹‹' : '››'}
       </span>
-      <span>{open ? 'collapse' : 'tickets'}</span>
+      <span>{open ? 'collapse' : `${noun}s`}</span>
 
       {/* The queue panel is inside the drawer and the drawer is shut by default, so without this a
           run would report its whole life to a column nobody is looking at. Not the panel in
@@ -90,11 +93,29 @@ function PickerToggle({ open, running, waiting, onToggle }: {
   );
 }
 
-export function Classroom({ initialTicketId }: { initialTicketId?: number | null }) {
+export function Classroom({ ask }: {
+  /**
+   * What was asked for from elsewhere: a ticket to study ("Study this ticket" in the drawer, or a
+   * row of a feature report here), or a feature's report. A fresh object each time it is asked, so
+   * asking again while the Classroom is already open still lands.
+   */
+  ask?: ClassroomAsk | null;
+}) {
   const [projects, project, setProject] = useProjectList('classroom');
   const [tickets, setTickets] = useState<StudiableTicket[]>([]);
-  const [selectedId, setSelectedId] = useState<number | null>(initialTicketId ?? null);
+  const [selectedId, setSelectedId] = useState<number | null>(ask?.ticketId ?? null);
   const [filter, setFilter] = useState('');
+
+  /**
+   * Features beside tickets. A feature branch's report is one document over every ticket filed on
+   * it, so it is chosen from its own list rather than through one of its tickets - and read here, at
+   * the viewer's full width, where its walkthrough has room to play. The selection carries its
+   * project, as a ticket does, so switching project does not quietly repoint the report.
+   */
+  const [features, setFeatures] = useState<FeatureListItem[]>([]);
+  const [list, setList] = useState<'tickets' | 'features'>(ask?.feature ? 'features' : 'tickets');
+  const [selectedFeature, setSelectedFeature] = useState<{ project: string; feature: string } | null>(
+    ask?.feature && ask.project ? { project: ask.project, feature: ask.feature } : null);
 
   /**
    * The picker gets out of the way once it has been used.
@@ -107,13 +128,34 @@ export function Classroom({ initialTicketId }: { initialTicketId?: number | null
    * Arriving with a ticket already chosen (from "Study this ticket" on the board) starts collapsed
    * for the same reason: that choice has already been made elsewhere.
    */
-  const [pickerOpen, setPickerOpen] = useState(initialTicketId == null);
+  const [pickerOpen, setPickerOpen] = useState(ask == null);
 
   /** Choosing a ticket, from wherever — the row, the queue panel, a finished-run notice. */
   const selectTicket = useCallback((id: number) => {
     setSelectedId(id);
+    setSelectedFeature(null);
     setPickerOpen(false);
   }, []);
+
+  const selectFeature = useCallback((p: string, feature: string) => {
+    setSelectedFeature({ project: p, feature });
+    setSelectedId(null);
+    setPickerOpen(false);
+  }, []);
+
+  // An ask from elsewhere, on arrival or while open. A feature's names its project, which may not
+  // be the one selected here; a ticket of another project is loaded regardless, as it always was.
+  useEffect(() => {
+    if (!ask) return;
+    if (ask.feature && ask.project) {
+      setProject(ask.project);
+      setList('features');
+      selectFeature(ask.project, ask.feature);
+    } else if (ask.ticketId != null) {
+      setList('tickets');
+      selectTicket(ask.ticketId);
+    }
+  }, [ask, setProject, selectFeature, selectTicket]);
 
   const [ticket, setTicket] = useState<ClassroomTicket | null>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
@@ -140,7 +182,12 @@ export function Classroom({ initialTicketId }: { initialTicketId?: number | null
   const loadTickets = useCallback(() => {
     if (!project) return;
     getStudiableTickets(project).then(setTickets).catch(() => setTickets([]));
+    getFeatures(project).then(setFeatures).catch(() => setFeatures([]));
   }, [project]);
+
+  // A project with no features has one list, so it shows one: the switch appears only with a choice.
+  const hasFeatures = features.length > 0;
+  const showing = hasFeatures ? list : 'tickets';
 
   useEffect(loadTickets, [loadTickets]);
 
@@ -265,6 +312,17 @@ export function Classroom({ initialTicketId }: { initialTicketId?: number | null
       || (t.issueKey?.toLowerCase().includes(q) ?? false));
   }, [tickets, filter]);
 
+  const shownFeatures = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    if (!q) return features;
+    return features.filter(f =>
+      f.feature.toLowerCase().includes(q) || (f.latestHeadline?.toLowerCase().includes(q) ?? false));
+  }, [features, filter]);
+
+  // The feature picked in this project's list, for marking its row; the viewer reads the selection itself.
+  const pickedFeature = selectedFeature?.project === project ? selectedFeature.feature : null;
+  const feature = features.find(f => f.feature === pickedFeature) ?? null;
+
   // What the server knows, plus what this tab has just asked for and not yet seen acknowledged.
   const pending = useMemo(() => {
     const extra = optimistic.filter(o =>
@@ -307,13 +365,38 @@ export function Classroom({ initialTicketId }: { initialTicketId?: number | null
             open={pickerOpen}
             running={running}
             waiting={pending.length}
+            noun={showing === 'features' ? 'feature' : 'ticket'}
             onToggle={() => setPickerOpen(o => !o)}
           />
+
+          {hasFeatures && <ListSwitch value={showing} onChange={setList} stacked={!pickerOpen} />}
 
           {/* Keyed so React remounts on the switch instead of reconciling one div into the other:
               without it the contents change in a single frame under a width that is still moving,
               which is what made the whole thing read as a cut rather than a slide. */}
-          {!pickerOpen ? (
+          {!pickerOpen && showing === 'features' ? (
+              <div key="shut-features" className="orbit-swap flex flex-col gap-1 min-w-0 max-h-[calc(100vh-14rem)] overflow-y-auto">
+                {features.map(f => (
+                  <button
+                    key={f.feature}
+                    onClick={() => selectFeature(project!, f.feature)}
+                    title={f.feature}
+                    aria-current={f.feature === pickedFeature ? 'true' : undefined}
+                    className={`orbit-pick text-left rounded px-2 py-1.5 border ${
+                      f.feature === pickedFeature
+                        ? 'border-indigo-800 bg-indigo-950/40'
+                        : 'border-transparent hover:border-hair hover:bg-gray-900/60'
+                    }`}
+                  >
+                    <div className={`font-mono text-[10.5px] leading-tight break-words ${
+                      f.feature === pickedFeature ? 'text-indigo-300' : 'text-sky-400/80'
+                    }`}>
+                      {shortFeature(f.feature)}
+                    </div>
+                  </button>
+                ))}
+              </div>
+          ) : !pickerOpen ? (
               <div key="shut" className="orbit-swap flex flex-col gap-1 min-w-0 max-h-[calc(100vh-10rem)] overflow-y-auto">
                 {shown.map(t => (
                   <button
@@ -363,11 +446,26 @@ export function Classroom({ initialTicketId }: { initialTicketId?: number | null
           <input
             value={filter}
             onChange={e => setFilter(e.target.value)}
-            placeholder="Filter tickets..."
+            placeholder={showing === 'features' ? 'Filter features...' : 'Filter tickets...'}
             className="w-full rounded bg-gray-900 border border-hair px-2.5 py-1.5 text-[12px] text-gray-200 placeholder:text-gray-600 focus:outline-none focus:border-hair"
           />
 
-          <div className="flex flex-col gap-1 max-h-[calc(100vh-16rem)] overflow-y-auto pr-1">
+          {showing === 'features' ? (
+            <div key="features" className="orbit-swap flex flex-col gap-1 max-h-[calc(100vh-18rem)] overflow-y-auto pr-1">
+              {shownFeatures.length === 0 && (
+                <div className="text-[11.5px] text-gray-600 leading-relaxed py-2">No feature matches that.</div>
+              )}
+              {shownFeatures.map(f => (
+                <FeatureRow
+                  key={f.feature}
+                  item={f}
+                  current={f.feature === pickedFeature}
+                  onPick={() => selectFeature(project!, f.feature)}
+                />
+              ))}
+            </div>
+          ) : (
+          <div key="tickets" className="orbit-swap flex flex-col gap-1 max-h-[calc(100vh-16rem)] overflow-y-auto pr-1">
             {shown.length === 0 && (
               <div className="text-[11.5px] text-gray-600 leading-relaxed py-2">
                 No tickets to study yet. A ticket becomes available once implementation has finished a
@@ -418,6 +516,7 @@ export function Classroom({ initialTicketId }: { initialTicketId?: number | null
               </button>
             ))}
           </div>
+          )}
           </div>
           )}
         </aside>
@@ -437,12 +536,29 @@ export function Classroom({ initialTicketId }: { initialTicketId?: number | null
             onDismiss={(id) => setNotices(n => n.filter(x => x.id !== id))}
           />
 
-          {!ticket && (
+          {selectedFeature && (
+            <div key={`${selectedFeature.project}:${selectedFeature.feature}`} className="orbit-swap flex flex-col gap-3">
+              <FeatureHeader feature={selectedFeature.feature} project={selectedFeature.project} item={feature} />
+              <div className="rounded-lg border border-hair bg-gray-900/30">
+                <UnitReport
+                  project={selectedFeature.project}
+                  unit={0}
+                  title={selectedFeature.feature}
+                  feature={selectedFeature.feature}
+                />
+              </div>
+            </div>
+          )}
+
+          {!ticket && !selectedFeature && (
             <div className="rounded-lg border border-hair bg-gray-900/30 px-6 py-10 text-center">
-              <div className="text-[13px] text-gray-400">Select a ticket to study.</div>
+              <div className="text-[13px] text-gray-400">
+                {showing === 'features' ? 'Select a feature to read its report.' : 'Select a ticket to study.'}
+              </div>
               <div className="text-[11.5px] text-gray-600 mt-1.5 max-w-[46ch] mx-auto leading-relaxed">
-                You will get the area it lives in, how it worked before, the routes that were rejected,
-                what QA actually proved, and a route through the code.
+                {showing === 'features'
+                  ? 'One document over every ticket on the branch, ruled against the story it is for, with the screenshots and a walkthrough.'
+                  : 'You will get the area it lives in, how it worked before, the routes that were rejected, what QA actually proved, and a route through the code.'}
               </div>
             </div>
           )}
@@ -521,6 +637,84 @@ export function Classroom({ initialTicketId }: { initialTicketId?: number | null
         </main>
       </div>
     </div>
+  );
+}
+
+/** `feature/123-some-story` reads as its last segment where the column is narrow. */
+const shortFeature = (f: string) => f.slice(f.lastIndexOf('/') + 1) || f;
+
+/** Tickets or features: which list the picker shows. Stacked in the collapsed column, where two words side by side do not fit. */
+function ListSwitch({ value, onChange, stacked }: {
+  value: 'tickets' | 'features'; onChange: (v: 'tickets' | 'features') => void; stacked: boolean;
+}) {
+  return (
+    <div role="tablist" className={`flex gap-1 self-start ${stacked ? 'flex-col' : ''}`}>
+      {(['tickets', 'features'] as const).map(v => (
+        <button
+          key={v}
+          role="tab"
+          aria-selected={value === v}
+          onClick={() => onChange(v)}
+          className={`orbit-tap text-left rounded px-2 py-1 border text-[10px] uppercase tracking-[calc(var(--w-track)*0.12em)] ${
+            value === v
+              ? 'border-indigo-800 bg-indigo-950/40 text-indigo-300'
+              : 'border-hair text-gray-500 hover:text-gray-300'
+          }`}
+        >
+          {v}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** One feature branch in the picker: its name, what its latest report found, and how far along it is. */
+function FeatureRow({ item, current, onPick }: { item: FeatureListItem; current: boolean; onPick: () => void }) {
+  return (
+    <button
+      onClick={onPick}
+      aria-current={current ? 'true' : undefined}
+      className={`orbit-pick group text-left rounded px-2.5 py-2 border ${
+        current ? 'border-indigo-800 bg-indigo-950/40' : 'border-transparent hover:border-hair hover:bg-gray-900/60'
+      }`}
+    >
+      <div className="font-mono text-[11.5px] text-sky-400/80 group-hover:text-sky-300 leading-snug break-words transition-colors">
+        {item.feature}
+      </div>
+      {item.latestHeadline && (
+        <div className="text-[11.5px] text-gray-400 leading-snug line-clamp-2 mt-0.5">{item.latestHeadline}</div>
+      )}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-1 text-[10px]">
+        <span className="text-gray-500">
+          {item.tickets} {item.tickets === 1 ? 'ticket' : 'tickets'}{item.open > 0 ? `, ${item.open} open` : ''}
+        </span>
+        {item.latestReportAt
+          ? <span className="text-indigo-400/80">
+              report {ago(item.latestReportAt) === 'just now' ? 'just now' : `${ago(item.latestReportAt)} ago`}
+            </span>
+          : <span className="text-gray-600">no report yet</span>}
+        {item.queue === 'running' && <QueueChip running position={-1} />}
+        {item.queue === 'queued' && <span className="text-gray-500">queued</span>}
+      </div>
+    </button>
+  );
+}
+
+function FeatureHeader({ feature, project, item }: { feature: string; project: string; item: FeatureListItem | null }) {
+  return (
+    <header>
+      <div className="text-[10px] uppercase tracking-[calc(var(--w-track)*0.12em)] text-gray-500">Feature report</div>
+      <h1 className="font-mono text-[17px] font-semibold text-sky-300/90 leading-tight break-words mt-0.5">{feature}</h1>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1.5 text-[11.5px] text-gray-500">
+        <span>{project}</span>
+        {item && item.tickets > 0 && (
+          <span>
+            {item.tickets} {item.tickets === 1 ? 'ticket' : 'tickets'}
+            {item.open > 0 ? `, ${item.open} not done` : ', all done'}
+          </span>
+        )}
+      </div>
+    </header>
   );
 }
 

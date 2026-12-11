@@ -503,3 +503,10 @@ export function blockAt(doc: Doc, address: string | null | undefined): Block | n
   if (!m) return null;
   return doc.sections[Number(m[1])]?.blocks[Number(m[2])] ?? null;
 }
+
+/** What another page asks the Classroom to open: a ticket to study, or a feature branch's report. */
+export interface ClassroomAsk {
+  ticketId?: number;
+  project?: string;
+  feature?: string;
+}

@@ -33,6 +33,13 @@ public record UnitReportViewDto(
     UnitReportDto? Latest, IReadOnlyList<UnitReportMetaDto> History, IReadOnlyList<UnitReportTicketDto> Tickets,
     string RepoPath, string IdeUrl, string? Queue, string? QueueNote, string? LastError);
 
+/// <summary>One feature branch in the Classroom's list: its tickets, its reports, and where a report on it is in the queue.</summary>
+/// <param name="Open">Tickets on it not yet Done.</param>
+/// <param name="LastActivity">The later of its last ticket change and its latest report, for the order.</param>
+public record FeatureListItemDto(
+    string Feature, int Tickets, int Open, int Reports, DateTime? LatestReportAt, string? LatestHeadline,
+    string? Queue, DateTime? LastActivity);
+
 /// <summary>
 /// A unit report: read it, ask for one, and the files it shows. The owner's reading - none of this is
 /// on the steward's MCP door, so nothing a report says can become a reason for a merge.
@@ -54,6 +61,12 @@ public static class UnitReportEndpoints
             string project, string feature, DashboardDbContext db, ProjectRegistry registry,
             TicketGitService git, AnalysisQueue queue, CancellationToken ct) =>
             ViewAsync(UnitSubject.OfFeature(project, feature), db, registry, git, queue, ct));
+
+        // The project's features, for the Classroom's list beside its tickets: every branch a ticket
+        // is filed on while the project merges into feature branches, and any feature already
+        // reported on, newest work first.
+        app.MapGet("/api/features", (string project, DashboardDbContext db, ProjectRegistry registry,
+            AnalysisQueue queue, CancellationToken ct) => FeaturesAsync(project, db, registry, queue, ct));
 
         app.MapPost("/api/features/report", (string project, string feature, AnalysisQueue queue, ProjectRegistry registry) =>
         {
@@ -135,6 +148,46 @@ public static class UnitReportEndpoints
             var (ok, message) = queue.EnqueueUnitWalkthrough(SubjectOf(r), id);
             return ok ? Results.Accepted(value: new { message }) : Results.Conflict(new { message });
         });
+    }
+
+    private static async Task<IResult> FeaturesAsync(string project, DashboardDbContext db, ProjectRegistry registry,
+        AnalysisQueue queue, CancellationToken ct)
+    {
+        var cfg = registry.GetProjectConfig(project);
+        var tickets = !cfg.FeatureMergeOn ? new List<Ticket>() : await db.Tickets.AsNoTracking()
+            .Where(t => t.ProjectKey == project && t.Track == TicketTrack.Delivery && t.BaseBranch != null).ToListAsync(ct);
+        var byFeature = tickets
+            .Select(t => (Feature: cfg.FeatureOf(t), Ticket: t)).Where(x => x.Feature is not null)
+            .GroupBy(x => x.Feature!, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.Ticket).ToList(), StringComparer.Ordinal);
+
+        var reports = (await db.UnitReports.AsNoTracking()
+                .Where(r => r.ProjectKey == project && r.Feature != null)
+                .Select(r => new { r.Feature, r.Headline, r.GeneratedAt }).ToListAsync(ct))
+            .GroupBy(r => r.Feature!, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(r => r.GeneratedAt).ToList(), StringComparer.Ordinal);
+
+        var (current, pending, _) = queue.Snapshot();
+        string? QueueOf(string feature)
+        {
+            var s = UnitSubject.OfFeature(project, feature);
+            if (current is { Unit: { } cu } && cu == s) return "running";
+            return pending.Any(p => p.Unit == s && p.WalkthroughOf is null) ? "queued" : null;
+        }
+
+        var list = byFeature.Keys.Union(reports.Keys, StringComparer.Ordinal).Select(f =>
+        {
+            var ts = byFeature.GetValueOrDefault(f) ?? new();
+            var rs = reports.GetValueOrDefault(f);
+            var latest = rs?.FirstOrDefault();
+            DateTime? touched = ts.Count == 0 ? null : ts.Max(t => t.UpdatedAt);
+            return new FeatureListItemDto(f, ts.Count, ts.Count(t => t.Phase != TicketPhase.Done),
+                rs?.Count ?? 0, latest?.GeneratedAt, latest?.Headline, QueueOf(f),
+                new[] { touched, latest?.GeneratedAt }.Max());
+        })
+            .OrderByDescending(x => x.Open > 0).ThenByDescending(x => x.LastActivity).ThenBy(x => x.Feature)
+            .ToList();
+        return Results.Ok(list);
     }
 
     /// <summary>What a stored report is about: its slice, or its feature.</summary>

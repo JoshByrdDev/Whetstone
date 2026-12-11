@@ -107,3 +107,20 @@ export const queueFeatureReport = (project: string, feature: string) =>
 
 export const cancelFeatureReport = (project: string, feature: string) =>
   fetch(`/api/features/report?${feat(project, feature)}`, { method: 'DELETE' }).then(json<{ cancelled: boolean }>);
+
+/** One feature branch in the Classroom's list. */
+export interface FeatureListItem {
+  feature: string;
+  tickets: number;
+  /** Tickets on it not yet Done. */
+  open: number;
+  reports: number;
+  latestReportAt?: string | null;
+  latestHeadline?: string | null;
+  queue: 'queued' | 'running' | null;
+  lastActivity?: string | null;
+}
+
+/** The project's features: every branch a ticket is filed on, and any already reported on. */
+export const getFeatures = (project: string) =>
+  fetch(`/api/features?${where(project)}`).then(json<FeatureListItem[]>);
