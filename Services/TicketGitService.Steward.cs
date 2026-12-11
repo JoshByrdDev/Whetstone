@@ -48,6 +48,15 @@ public static class MergeCheckRuns
     public const string SlowTestsVariable = "WHETSTONE_SLOW_TESTS";
 
     /// <summary>
+    /// Set (to <c>1</c>) in every merge check's environment, and in nothing else's: this command is
+    /// one a merge is waiting on, and a ticket reaches Done only through it. A project whose checks
+    /// queue for something the machine has one of - one whole test suite at a time - can let a merge
+    /// check go next rather than behind every worker's run, which once kept one merge waiting long
+    /// enough that the steward's run ended first, twice, and the merge was thrown away both times.
+    /// </summary>
+    public const string MergeCheckVariable = "WHETSTONE_MERGE_CHECK";
+
+    /// <summary>
     /// Run <paramref name="c"/> in <paramref name="dir"/>. When it fails only on tests that ran out of
     /// their own time and the project says how to run them alone, they are run again at once, and
     /// the answer is the re-run's: passed (with <see cref="CheckRun.RanAlone"/>), a real failure, or
@@ -57,6 +66,7 @@ public static class MergeCheckRuns
         IReadOnlyDictionary<string, string> env, CancellationToken ct = default)
     {
         var timeout = TimeSpan.FromMinutes(c.TimeoutMinutes);
+        env = new Dictionary<string, string>(env) { [MergeCheckVariable] = "1" };
         var run = await git.RunCheckAsync(dir, c.Run, timeout, env, ct);
         if (run.Ok || c.RerunSlow.Length == 0 || !CheckFailures.OnlySlow(run.Failures, c.SlowFault)) return run;
         var files = CheckFailures.TestFiles(run.Failures);

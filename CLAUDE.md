@@ -544,6 +544,11 @@ A marker is believed only while its process is alive and the file is fresh, so a
 nothing. Board host only: a worker host's runs are given no wait file. The heartbeat reads its
 scripts once, so a change here needs the heartbeat restarted, not only the board.
 
+The other side of the same queue: a merge check's commands carry `WHETSTONE_MERGE_CHECK=1`
+(`MergeCheckRuns.MergeCheckVariable`), and nothing else's does, so a project's own queue can let it
+go next. A ticket reaches Done only through one, and behind every worker's suite a merge once waited
+long enough that the steward's run ended first, twice, and the merge was thrown away both times.
+
 ```bash
 pwsh -NoProfile -ExecutionPolicy Bypass -File data/heartbeat-lend.tests.ps1
 ```

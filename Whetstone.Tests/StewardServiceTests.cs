@@ -836,6 +836,8 @@ public partial class StewardServiceTests : IDisposable
         var (_, env) = Assert.Single(_git.Ran, r => r.Command == "rerun-slow");
         Assert.Equal("src/orders.db.test.ts src/setup.db.test.ts", env![MergeCheckRuns.SlowTestsVariable]);
         Assert.Equal("main", env[StewardService.BaseRefVariable]);
+        // Both the check and its re-run say they are a merge's, so a project's queue can let them go next.
+        Assert.All(_git.Ran, r => Assert.Equal("1", r.Env![MergeCheckRuns.MergeCheckVariable]));
         Assert.Contains(Entries(), e => e.Kind == StewardEntryKind.Call && e.Text.Contains("run again on their own, they passed")
                                         && e.Text.Contains("src/orders.db.test.ts"));
     }
