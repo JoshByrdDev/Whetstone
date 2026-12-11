@@ -232,24 +232,41 @@ in milliseconds instead of 35-130 ms, keeps Defender out of every file read, and
 test file about 20-25% faster at the same load. It is additive: a Windows worker host is set up and
 runs exactly as above. Steps 6-12 change as follows; the board host's steps (1-5) do not.
 
-- **The distro.** `wsl --install -d Ubuntu-24.04 --no-launch`, then `wsl -d Ubuntu-24.04` once to
-  make its user. Everything below runs inside it, as that user, with every path on the distro's own
-  disk (`/home/<you>/...`), never under `/mnt/c`: a checkout or clone on the Windows drive gives
-  back everything this was for.
+- **The distro.** `wsl --install -d Ubuntu-24.04 --no-launch` (no admin needed once WSL itself is
+  on, which Docker Desktop already did). Make a user as root (`wsl -d Ubuntu-24.04 -u root`):
+  `useradd -m -s /bin/bash -G docker <you>`, and `[user]` / `default=<you>` in `/etc/wsl.conf`.
+  Everything below runs inside the distro, as that user, with every path on the distro's own disk
+  (`/home/<you>/...`), never under `/mnt/c`: a checkout or clone on the Windows drive gives back
+  everything this was for.
 - **Tools (step 6).** `git`, PowerShell 7 (`pwsh`, Microsoft's package or its release tarball),
-  Node (with `corepack enable` for pnpm, or pnpm itself), and the agent CLI, signed in here with
-  the account's own login (`claude`, then `/login`). Sign in inside the distro; never copy a
-  `.credentials.json` across from Windows. The project's own needs come next, as on any host.
-- **Docker.** The project's stack can stay in Docker Desktop on Windows: the distro reaches a port
-  Docker Desktop publishes at `localhost`, and measured no slower than a Docker Engine run inside
-  the distro. Turn on Docker Desktop's WSL integration for the distro if the runs use the `docker`
-  CLI themselves.
-- **Reaching the board host (steps 7-8).** No SMB share and no `cmdkey`: clone over SSH, with a
-  key made in the distro and added to the board host's account for its git. `git clone
-  ssh://BOARD/path/to/Whetstone ~/Whetstone`, and each project with `-o board` as in step 10.
-- **Paths (steps 9-11).** As written, with Linux paths: `~/Whetstone/data/config.json`,
-  `~/Whetstone/data/host.json` with `"path": "/home/<you>/src/alpha"`. The first `-Once` check is
-  `pwsh -File ~/Whetstone/data/runner.ps1 -Once`.
+  Node at the version the projects ask for, with `corepack enable`, and the agent CLI
+  (`curl -fsSL https://claude.ai/install.sh | bash -s <the board host's version>`). In each
+  project clone run `corepack install` once: a shim that has not fetched the pinned pnpm asks a
+  question no run can answer. Then the projects' own needs, as on any host - a .NET project needs
+  the SDK here too (`dotnet-install.sh --channel <n> --install-dir /usr/share/dotnet`), and QA's
+  browser its system libraries (`npx playwright@<the version data/playwright-mcp pins>
+  install-deps chromium`, as root). Check: `pnpm install` or `dotnet restore` in a clone works.
+- **Claude logins.** Sign in inside the distro, once for each account the Windows side had, in the
+  folder `config.json` will name: `CLAUDE_CONFIG_DIR=~/.claude-<name> claude`, then `/login`.
+  Never copy a `.credentials.json` across from Windows: each machine renews its own token. The
+  board matches accounts by id, so to it they are the same accounts.
+- **Docker.** Leave the project's stack in Docker Desktop: the distro reaches a port Docker Desktop
+  publishes at `localhost`, and measured no slower than a Docker Engine inside the distro. Turn on
+  Docker Desktop's *Settings > Resources > WSL integration* for the distro, which puts a `docker`
+  CLI talking to Docker Desktop in it. Do not install Ubuntu's own `docker.io` as well: a run's
+  `docker compose up` would start a second stack fighting the first for its ports.
+- **Reaching the board host (steps 7-8).** No SMB share and no `cmdkey`: the board over SSH. A
+  Windows worker host that already reaches it over SSH has the key in its `~/.ssh`; copying that
+  key, `config` and `known_hosts` into the distro's `~/.ssh` (mode 600) keeps whatever the board
+  host's `authorized_keys` allows it. Otherwise make a key in the distro and add it there. Then
+  `git clone ssh://BOARD/path/to/Whetstone ~/Whetstone`, each project with `-o board` and
+  `checkout --detach` as in step 10, and `git config --global user.name` / `user.email`.
+- **Paths (steps 9-11).** As written, with Linux paths. `~/Whetstone/data/config.json`: the same
+  `dashboardUrl`, each `claudeAccounts` entry's `configDir` a `/home/<you>/.claude-<name>`.
+  `~/Whetstone/data/host.json`: the same `name` as the Windows runner had - it is the same host to
+  the board, its berths and projects kept - with `"path": "/home/<you>/src/alpha"`. Never run the
+  two runners at once under one name, so skip the `-Once` check when replacing a Windows runner:
+  stop that one (`runner.stop`), disable its task, and start the new one.
 - **Starting it (step 12).** A distro does not start by itself, and it stops when nothing from
   Windows holds it open. So the Task Scheduler task on Windows starts it, as before, with this action:
 
