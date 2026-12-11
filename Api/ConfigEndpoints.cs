@@ -683,6 +683,8 @@ public static class ConfigEndpoints
             // Where a run's bug about the base goes, and which pipelines' runs file bugs at all
             // (ProjectConfig.BaseBugsToBacklog, BugFilingTracks). Both machine-local.
             baseBugsToBacklog = typed.BaseBugsToBacklog,
+            // Whether this board serves the project's turbo cache to its worker hosts (ProjectConfig.SharedTurboCache). Machine-local.
+            sharedTurboCache = typed.SharedTurboCache,
             bugFilingTracks = typed.BugFilingTracks.Select(t => t.ToString()).ToArray(),
             // "always" or "onDemand": whether a walkthrough is voiced as it is written (ProjectConfig.Narration).
             narration = typed.Narration,
@@ -891,6 +893,13 @@ public static class ConfigEndpoints
             if (req.BaseBugsToBacklog.Value) local["baseBugsToBacklog"] = true;
             else local.Remove("baseBugsToBacklog");
         }
+        // The board's own cache, served to this machine's worker hosts (ProjectConfig.SharedTurboCache):
+        // this board's to offer, so local, and left out of the file when off.
+        if (req.SharedTurboCache is not null)
+        {
+            if (req.SharedTurboCache.Value) local["sharedTurboCache"] = true;
+            else local.Remove("sharedTurboCache");
+        }
         if (req.BugFilingTracks is not null)
         {
             var filing = EnabledTracks.Parse(req.BugFilingTracks)!;
@@ -1062,6 +1071,8 @@ public record ProjectUpsertRequest(
     bool? AutoWalkthroughs = null,
     // File a run's bug about the project's base into the Backlog. Null leaves it alone.
     bool? BaseBugsToBacklog = null,
+    // Serve the project's turbo cache to worker hosts from this board. Null leaves it alone.
+    bool? SharedTurboCache = null,
     // TicketTrack names whose runs may file a bug as a ticket; [] is none. Null leaves it alone.
     string[]? BugFilingTracks = null);
 

@@ -299,6 +299,18 @@ When the claim carries a host (`$Claim.host`), and only then:
 
 A claim with no host takes none of these paths, so a board host run is byte-for-byte today's.
 
+**The turbo cache - built.** Where the project's machine-local `sharedTurboCache` is on, the claim
+says so and a worker host's run sets `TURBO_API`/`TURBO_TOKEN`/`TURBO_TEAM` (`Get-TurboRemoteEnv`)
+to the board's own API, `http://<board>:<port>/api/turbo/<key>`, after the project's `workerEnv`,
+whose deny-list refuses those names so no project config can point turbo anywhere else. The board
+serves turbo's remote-cache protocol there (`TurboCache`, `Api/TurboCacheEndpoints.cs`: artifact
+GET/HEAD/PUT, the status route, events accepted and dropped) from the folder its own workers use as
+their local cache. Measured before building it: a task's hash is the same on Windows, macOS and
+Linux, turbo's upload is byte for byte the `<hash>.tar.zst` its local cache writes, and a local
+hit needs only that file and `<hash>-meta.json`. So an upload is stored as those two files, and
+the board host's workers keep reading the folder directly, with no HTTP round trip and no change.
+It is the board's API at the board's address, so the exception below stays one address wide; a
+QA copy serves a stand-in folder instead (`turbo-standin/<key>/`).
 ### 5. Orchestrator (`data/heartbeat.ps1`)
 
 `workerHosts` in the board host's `config.json`:

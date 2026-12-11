@@ -97,6 +97,10 @@ public sealed class QaIsolation
         // Not here either: read_prototype_source, a tool on the worker door. It has no route of its
         // own to refuse, so PrototypeSourceTransport refuses instead: a copy is handed no network
         // handler, only a stand-in prototype served from prototype-standin/ in its own data folder.
+        // Not here: /api/turbo/{key}/v8/..., a project's shared turbo cache. A copy serves it, so the
+        // round trip can be proven there, but never from a real cache: TurboCache hands a copy the
+        // stand-in turbo-standin/<key>/ in its own data folder, whatever the project's workerEnv names,
+        // and a copy never listens off this machine (LanBinding), so no worker host can reach it.
     };
 
     /// <summary>What a request would do that a QA copy refuses, or null when the copy may serve it.</summary>

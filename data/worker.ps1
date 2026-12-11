@@ -44,8 +44,9 @@ $DataRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 # A project's workerEnv, ready to set: the names it may set, each value with {machineCache} made
 # this machine's folder for the project (<data root>/cache/<key>), and the names it may not set.
 # Refused are the names this pipeline sets or reads itself - its own WHETSTONE_* (the guard trusts
-# WHETSTONE_BOARD_HOST), the providers' logins and homes, git's, and the paths every process
-# resolves through - because a project config that could set those could route around the rules
+# WHETSTONE_BOARD_HOST), the providers' logins and homes, git's, the paths every process resolves
+# through, and turbo's remote cache (Get-TurboRemoteEnv's, never a project's, so turbo talks to
+# nothing but the board) - because a project config that could set those could route around the rules
 # that are not its to change. Dirs lists the names whose value is a {machineCache} folder, which the
 # caller creates. Pure apart from reading its arguments, so worker-env.tests.ps1 can drive it.
 function Get-WorkerEnv {
@@ -54,7 +55,7 @@ function Get-WorkerEnv {
     if ($null -eq $Spec) { return $out }
     $pairs = if ($Spec -is [Collections.IDictionary]) { $Spec.GetEnumerator() | ForEach-Object { @{ Name = "$($_.Key)"; Value = $_.Value } } }
              else { $Spec.PSObject.Properties | ForEach-Object { @{ Name = $_.Name; Value = $_.Value } } }
-    $deny = '^(WHETSTONE_|CLAUDE|ANTHROPIC|CODEX|GEMINI|OPENAI|GIT_|GCM_)|^(PATH|PSMODULEPATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|COMSPEC|SYSTEMROOT|WINDIR)$'
+    $deny = '^(WHETSTONE_|CLAUDE|ANTHROPIC|CODEX|GEMINI|OPENAI|GIT_|GCM_)|^(PATH|PSMODULEPATH|PATHEXT|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TEMP|TMP|COMSPEC|SYSTEMROOT|WINDIR)$|^TURBO_(API|TOKEN|TEAM|TEAMID|LOGIN)$'
     $cache = [IO.Path]::Combine($CacheRoot, $ProjectKey)
     foreach ($p in $pairs) {
         $name = $p.Name
@@ -67,6 +68,27 @@ function Get-WorkerEnv {
         }
         $out.Env[$name] = $value
     }
+    return $out
+}
+
+# On a worker host, the environment that points turbo's remote cache at the board host's own API
+# for this project (TurboCache, /api/turbo/<key>/v8/...), when the board serves it: the claim's
+# project.sharedTurboCache. Its address is the board's, host and port exactly - the one address
+# WHETSTONE_BOARD_HOST lets a worker host reach - so the worker-host exception stays one address
+# wide. Nothing on the board host, whose workers already read and write the folder the board
+# serves (their TURBO_CACHE_DIR), and an HTTP round trip there would only write each file twice.
+# The token is not a secret: turbo will not use a remote cache without one, and the board checks
+# none. Empty when off, so a project without turbo, or a board that does not serve it, sets nothing.
+# Pure, so worker-env.tests.ps1 can drive it.
+function Get-TurboRemoteEnv {
+    param([bool]$On, [bool]$OnHost, [string]$DashboardUrl, [string]$ProjectKey)
+    $out = [ordered]@{}
+    if (-not $On -or -not $OnHost -or -not $ProjectKey) { return $out }
+    $uri = $null
+    if (-not [Uri]::TryCreate($DashboardUrl, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -notin @('http', 'https')) { return $out }
+    $out['TURBO_API']   = "$($uri.Scheme)://$($uri.Host):$($uri.Port)/api/turbo/$([Uri]::EscapeDataString($ProjectKey))"
+    $out['TURBO_TOKEN'] = 'whetstone'
+    $out['TURBO_TEAM']  = 'whetstone'
     return $out
 }
 
@@ -3233,6 +3255,11 @@ foreach ($k in $workerEnv.Env.Keys) {
     Set-Item -Path "Env:$k" -Value $workerEnv.Env[$k]
 }
 if ($workerEnv.Env.Count -gt 0) { Write-Log "  workerEnv: $(@($workerEnv.Env.Keys) -join ', ')" }
+# On a worker host, turbo's remote cache is the board's (Get-TurboRemoteEnv): set after workerEnv,
+# whose deny-list keeps these names the platform's.
+$turboRemote = Get-TurboRemoteEnv -On ([bool]$Claim.project.sharedTurboCache) -OnHost $onHost -DashboardUrl $DashboardUrl -ProjectKey $projectKey
+foreach ($k in $turboRemote.Keys) { Set-Item -Path "Env:$k" -Value $turboRemote[$k] }
+if ($turboRemote.Count -gt 0) { Write-Log "  Turbo remote cache: $($turboRemote['TURBO_API'])" }
 
 # Which run this is, for the hooks. A hook is a child of the agent CLI, which is a child of this
 # process, so the environment is the one channel that reaches it without a file per run - and the

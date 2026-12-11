@@ -610,6 +610,13 @@ discoverable from the code:
   is marked dead on that machine for an hour or until it is signed in again (`Set-ClaudeLoginDead`),
   its attempt given back and the sign-in put on the owner's to-do list - a host that kept reporting
   a dead login once cost every ticket it was given three empty runs and a block.
+- **A worker host's turbo cache is the board's, through the board's API.** With a project's
+  machine-local `sharedTurboCache` on, `worker.ps1` on a worker host points `TURBO_API` at
+  `/api/turbo/<key>` on the board's own address (`Get-TurboRemoteEnv`), and the board serves the
+  folder its own workers already use as their local turbo cache (`TurboCache`), storing an upload
+  as the same two files turbo writes locally - so the board host's workers need no change and see the
+  worker hosts' results. Nothing new is reachable: it is the one address. The `TURBO_API` family is
+  the platform's, refused in a project's `workerEnv`, and a QA copy serves a stand-in folder.
 - **A ticket's files sit at the same path under each machine's data root** (`HostDataMirror`).
   Attachments go to the worker host when a run starts, and QA captures come back as they land. A
   route or tool that hands an agent a path under the data root has to keep to that, or a worker

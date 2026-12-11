@@ -614,6 +614,9 @@ public static class TicketEndpoints
                         // The project's own environment for its workers, {machineCache} unexpanded:
                         // the machine the run lands on says where its cache is (Get-WorkerEnv).
                         workerEnv = cfg.WorkerEnv,
+                        // Whether a worker host's turbo uses this board's cache for the project
+                        // (TurboCache, Get-TurboRemoteEnv in worker.ps1). The board host ignores it.
+                        sharedTurboCache = cfg.SharedTurboCache,
                         // Slot 0's ports and the step per slot, for the worker's check that this
                         // machine has not reserved them (Test-StackPortsFree). Null when unsaid.
                         stackPorts = cfg.StackPorts is { } sp ? new { ports = sp.Ports, slotStep = sp.SlotStep } : null,

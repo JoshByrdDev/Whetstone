@@ -500,6 +500,16 @@ public class ProjectConfig
     public IReadOnlyDictionary<string, string> WorkerEnv { get; init; } = new Dictionary<string, string>();
 
     /// <summary>
+    /// Whether this board serves the project's Turborepo cache to its worker hosts
+    /// (<see cref="TurboCache"/>, <c>/api/turbo/&lt;key&gt;/v8/...</c>): a worker host's turbo then
+    /// fetches a task result the board host or another machine already produced, and uploads its
+    /// own. Machine-local (<c>sharedTurboCache</c> in <c>project.json</c>), because the cache is
+    /// this board's, and off unless set. The board host's own workers are not changed by it: they
+    /// already read and write the folder it serves, through <see cref="WorkerEnv"/>.
+    /// </summary>
+    public bool SharedTurboCache { get; init; }
+
+    /// <summary>
     /// The TCP ports this project's stack listens on, as slot 0 uses them, and how far each moves
     /// per stack slot (<c>"stackPorts": { "ports": [8080, 8081], "slotStep": 10 }</c>: slot N is
     /// each port plus 10N). Optional, and said only so a run can check them before its agent
@@ -863,6 +873,7 @@ public class ProjectRegistry
                 cfg.TryGetValue("narration", out var nar) && nar.ValueKind == JsonValueKind.String ? nar.GetString() : null),
             AutoWalkthroughs = !(cfg.TryGetValue("autoWalkthroughs", out var aw) && aw.ValueKind == JsonValueKind.False),
             WorkerEnv = GetStrMap(cfg, "workerEnv"),
+            SharedTurboCache = cfg.TryGetValue("sharedTurboCache", out var stc) && stc.ValueKind == JsonValueKind.True,
             StackPorts = StackPortsConfig.From(cfg),
             PhaseResources = GetStrArrayMap(cfg, "phaseResources"),
             ResourcePaths = GetStrArrayMap(cfg, "resourcePaths"),

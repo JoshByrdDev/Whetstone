@@ -72,6 +72,8 @@ catch (Exception ex) { Console.Error.WriteLine($"lanUrl could not be read: {ex.M
 // projectPath is referenced, as a working directory at run time).
 builder.Services.AddSingleton<DashboardPaths>();
 builder.Services.AddSingleton<ProjectRegistry>();
+builder.Services.AddSingleton<TurboCache>(sp => new TurboCache(
+    sp.GetRequiredService<DashboardPaths>(), sp.GetRequiredService<ProjectRegistry>(), sp.GetRequiredService<QaIsolation>()));
 builder.Services.AddSingleton<SkillDriftService>();
 // Machines that run workers for this board (docs/worker-hosts-plan.md). In memory; see the class.
 builder.Services.AddSingleton<BoardCommit>();
@@ -691,6 +693,8 @@ app.MapStackEndpoints();
 // Worker hosts: check-in and orders for their runners, branch hand-back, the project kit.
 app.MapWorkerHostEndpoints();
 app.MapMachineEndpoints();
+// A project's Turborepo cache, served to its worker hosts as turbo's remote cache.
+app.MapTurboCacheEndpoints();
 
 // Per-ticket git actions for the human: checkout, and PR preflight + create.
 app.MapGitEndpoints();

@@ -344,6 +344,8 @@ interface ProjectDetail {
   /** When a Classroom walkthrough is voiced: as it is written, or when someone presses Generate. */
   narration?: 'always' | 'onDemand';
   autoWalkthroughs?: boolean;
+  /** This board serves the project's turbo cache to its worker hosts (machine-local). */
+  sharedTurboCache?: boolean;
   projectPath: string;
   baseBranch: string;
   branchPrefix: string;
@@ -1562,6 +1564,7 @@ function ProjectCard({ project, onChanged }: { project: ProjectDetail; onChanged
           mergeInsteadOfPr: p.mergeInsteadOfPr ?? false,
           mergeIntoFeatureBranches: p.mergeIntoFeatureBranches ?? false,
           baseBugsToBacklog: p.baseBugsToBacklog ?? false,
+          sharedTurboCache: p.sharedTurboCache ?? false,
           bugFilingTracks: p.bugFilingTracks ?? p.allTracks,
           narration: p.narration ?? 'onDemand',
           autoWalkthroughs: p.autoWalkthroughs ?? true,
@@ -1833,6 +1836,14 @@ function ProjectCard({ project, onChanged }: { project: ProjectDetail; onChanged
                 value={(p.worktreeSetup ?? []).join(', ')}
                 onChange={v => update({ worktreeSetup: v.split(',').map(s => s.trim()).filter(Boolean) })}
                 placeholder="npm ci, dotnet restore" />
+            </div>
+            <div className="mt-3">
+              <CheckField
+                label="Share the turbo cache with worker hosts"
+                description="A worker host's turbo fetches task results this machine or another worker host already built, from this board's own address, and uploads its own. It is the cache folder this machine's workers already use (TURBO_CACHE_DIR under {machineCache}, or cache/<key>/turbo). Off: each worker host builds from its own cache only."
+                checked={p.sharedTurboCache ?? false}
+                onChange={v => update({ sharedTurboCache: v })}
+              />
             </div>
           </div>
 

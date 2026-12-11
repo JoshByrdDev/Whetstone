@@ -265,6 +265,19 @@ Optional. Leave it out and QA stays on the board host.
     own folder, `data/cache/<key>` under its Whetstone checkout. Nothing to set up: the folder is
     made the first time a run needs it, and it is never sent back to the board host.
 
+    A project built with Turborepo can share the board host's turbo cache instead of each worker
+    host building from its own: switch on **Share the turbo cache with worker hosts** in the
+    project's Settings, on the board host (`sharedTurboCache` in its machine-local `project.json`).
+    A run on a worker host then sets `TURBO_API` to the board's own address and port,
+    `/api/turbo/<key>`, so turbo fetches what the board host or another worker host already built
+    and uploads its own. It is the folder the board host's workers already use (their
+    `TURBO_CACHE_DIR` under `{machineCache}`, else `data/cache/<key>/turbo`), so their results
+    and the worker hosts' meet in one place. Nothing to set up on the worker host, and no firewall
+    rule beyond the one for the board's API.
+
+    Check: on the worker host, a run's log says `Turbo remote cache: http://<board>:5338/api/turbo/<key>`,
+    and the project's check reports tasks `cache hit, replaying logs` for code the board host has
+    already checked.
 ## When installs are slow
 
 A worktree's setup is stopped when it prints nothing for `worktreeSetupStallMinutes` (10), or

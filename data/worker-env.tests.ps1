@@ -1,5 +1,6 @@
 # Exercises Get-WorkerEnv in data/worker.ps1 - a project's workerEnv turned into the environment a
-# worker runs with - lifted out of worker.ps1's syntax tree as the other worker tests do.
+# worker runs with - and Get-TurboRemoteEnv, which points a worker host's turbo at the board's cache,
+# lifted out of worker.ps1's syntax tree as the other worker tests do.
 #
 #   pwsh -NoProfile -ExecutionPolicy Bypass -File data/worker-env.tests.ps1
 #
@@ -8,8 +9,10 @@
 $ErrorActionPreference = 'Stop'
 $worker = Join-Path $PSScriptRoot 'worker.ps1'
 $tree = [System.Management.Automation.Language.Parser]::ParseFile($worker, [ref]$null, [ref]$null)
-$fn = $tree.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Get-WorkerEnv' }, $false) | Select-Object -First 1
-. ([scriptblock]::Create($fn.Extent.Text))
+foreach ($name in 'Get-WorkerEnv', 'Get-TurboRemoteEnv') {
+    $fn = $tree.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $name }, $false) | Select-Object -First 1
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
 
 $script:fail = 0
 $script:total = 0
@@ -44,12 +47,29 @@ Check 'each project has its own machineCache' ($b.Env['TURBO_CACHE_DIR'] -ne $r.
 $bad = [ordered]@{
     WHETSTONE_BOARD_HOST = 'evil:1'; CLAUDE_CONFIG_DIR = 'x'; ANTHROPIC_API_KEY = 'x'; GIT_DIR = 'x'
     PATH = 'x'; home = 'x'; TEMP = 'x'; CODEX_HOME = 'x'; 'NOT-A-NAME' = 'x'; NUMBER = 3; OK_NAME = 'fine'
+    TURBO_API = 'https://cache.example.com'; TURBO_TOKEN = 'x'; TURBO_TEAM = 'x'; TURBO_TEAMID = 'x'; turbo_login = 'x'
 }
 $x = Get-WorkerEnv -Spec $bad -CacheRoot $root -ProjectKey 'alpha'
 Check 'only the allowed name is set' (@($x.Env.Keys) -join ',') 'OK_NAME'
-foreach ($n in 'WHETSTONE_BOARD_HOST', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY', 'GIT_DIR', 'PATH', 'home', 'TEMP', 'CODEX_HOME', 'NOT-A-NAME', 'NUMBER') {
+foreach ($n in 'WHETSTONE_BOARD_HOST', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY', 'GIT_DIR', 'PATH', 'home', 'TEMP', 'CODEX_HOME', 'NOT-A-NAME', 'NUMBER',
+            'TURBO_API', 'TURBO_TOKEN', 'TURBO_TEAM', 'TURBO_TEAMID', 'turbo_login') {
     Check "$n is refused" ($x.Refused -contains $n) $true
 }
+
+# A project's own turbo settings that are not the remote cache stay its to set.
+$t = Get-WorkerEnv -Spec ([ordered]@{ TURBO_CACHE_DIR = '{machineCache}/turbo'; TURBO_REMOTE_ONLY = 'false' }) -CacheRoot $root -ProjectKey 'alpha'
+Check 'TURBO_CACHE_DIR and other turbo settings pass' (@($t.Env.Keys) -join ',') 'TURBO_CACHE_DIR,TURBO_REMOTE_ONLY'
+
+# Turbo's remote cache on a worker host: the board's own API, its host and port exactly.
+$on = Get-TurboRemoteEnv -On $true -OnHost $true -DashboardUrl 'http://192.168.1.20:5338' -ProjectKey 'alpha'
+Check 'TURBO_API is the board, this project' $on['TURBO_API'] 'http://192.168.1.20:5338/api/turbo/alpha'
+Check 'TURBO_API is on WHETSTONE_BOARD_HOST exactly' ([Uri]$on['TURBO_API']).Authority '192.168.1.20:5338'
+Check 'a token, which turbo needs to use it' ([bool]$on['TURBO_TOKEN']) $true
+Check 'a team, which turbo needs to use it' ([bool]$on['TURBO_TEAM']) $true
+Check 'a trailing slash on the board address is not doubled' (Get-TurboRemoteEnv -On $true -OnHost $true -DashboardUrl 'http://board.test:5338/' -ProjectKey 'bravo')['TURBO_API'] 'http://board.test:5338/api/turbo/bravo'
+Check 'nothing on the board host, which shares the folder itself' (Get-TurboRemoteEnv -On $true -OnHost $false -DashboardUrl 'http://localhost:5338' -ProjectKey 'alpha').Count 0
+Check 'nothing when the board does not serve it' (Get-TurboRemoteEnv -On $false -OnHost $true -DashboardUrl 'http://192.168.1.20:5338' -ProjectKey 'alpha').Count 0
+Check 'nothing from a board address that is not one' (Get-TurboRemoteEnv -On $true -OnHost $true -DashboardUrl 'not a url' -ProjectKey 'alpha').Count 0
 
 Write-Host ""
 if ($script:fail -gt 0) { Write-Host "$script:fail of $script:total FAILED" -ForegroundColor Red; exit 1 }
